@@ -1,1 +1,1 @@
-const String baseUrl = 'http://10.103.236.49:5000/api';
+const String baseUrl = 'http://localhost:5000/api';
