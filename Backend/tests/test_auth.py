@@ -4,7 +4,7 @@ from app import create_app
 from app.extensions import db
 from app.models.user import User
 from app.security.passwords import hash_password
-from tests.auth_helpers import otp_login
+from tests.auth_helpers import otp_login, signup_and_login
 
 
 PATIENT = {
@@ -59,21 +59,20 @@ def _auth(token):
     return {"Authorization": f"Bearer {token}"}
 
 
-def test_patient_signup(client):
+def test_patient_signup(app, client):
     response = client.post("/api/auth/signup", json=PATIENT)
     assert response.status_code == 201
     body = response.get_json()
-    assert body["token_type"] == "Bearer"
-    assert body["expires_in"] == 900
-    assert body["access_token"]
-    assert body["refresh_token"]
-    assert body["user"]["role"] == "patient"
-    assert body["user"]["date_of_birth"] == "10/12/1998"
-    assert body["user"]["phone_number"] == "+919876543210"
-    assert "id" not in body["user"]
-    assert "country_code" not in body["user"]
-    assert "password" not in body["user"]
-    assert "password_hash" not in body["user"]
+    assert "access_token" not in body
+    assert body["email"] == "ada@example.com"
+    assert "verification code" in body["message"].lower()
+    login = otp_login(client, app, "ada@example.com")
+    assert login["user"]["role"] == "patient"
+    assert login["user"]["date_of_birth"] == "10/12/1998"
+    assert login["user"]["phone_number"] == "+919876543210"
+    assert "id" not in login["user"]
+    assert "password" not in login["user"]
+    assert "password_hash" not in login["user"]
 
 
 def test_caregiver_signup_rejected(client):
@@ -159,7 +158,7 @@ def test_invalid_login_message_is_generic(app, client):
 
 
 def test_refresh_rotation_revokes_reused_token(client):
-    signup = client.post("/api/auth/signup", json=PATIENT).get_json()
+    signup = signup_and_login(client, PATIENT)
     first = client.post("/api/auth/refresh", json={"refresh_token": signup["refresh_token"]})
     assert first.status_code == 200
     rotated = first.get_json()
@@ -174,7 +173,7 @@ def test_refresh_rotation_revokes_reused_token(client):
 
 
 def test_logout_revokes_access_and_refresh(client):
-    signup = client.post("/api/auth/signup", json=PATIENT).get_json()
+    signup = signup_and_login(client, PATIENT)
     response = client.post(
         "/api/auth/logout",
         json={"refresh_token": signup["refresh_token"]},
@@ -237,7 +236,7 @@ def test_admin_creates_and_reads_doctor(app, client):
 
 
 def test_patient_cannot_create_doctor(client):
-    signup = client.post("/api/auth/signup", json=PATIENT).get_json()
+    signup = signup_and_login(client, PATIENT)
     response = client.post(
         "/api/admin/doctors",
         json=DOCTOR,
@@ -309,7 +308,7 @@ def test_validation_error_message_shows_first_field_error(client):
 
 
 def test_patient_edits_own_profile(client):
-    signup = client.post("/api/auth/signup", json=PATIENT).get_json()
+    signup = signup_and_login(client, PATIENT)
     headers = _auth(signup["access_token"])
     response = client.patch(
         "/api/auth/me",
@@ -334,7 +333,7 @@ def test_patient_edits_own_profile(client):
 
 
 def test_profile_edit_partial_update_keeps_other_fields(client):
-    signup = client.post("/api/auth/signup", json=PATIENT).get_json()
+    signup = signup_and_login(client, PATIENT)
     response = client.patch(
         "/api/auth/me",
         json={"name": "Ada L"},
@@ -347,7 +346,7 @@ def test_profile_edit_partial_update_keeps_other_fields(client):
 
 
 def test_profile_edit_ignores_email_and_role(client):
-    signup = client.post("/api/auth/signup", json=PATIENT).get_json()
+    signup = signup_and_login(client, PATIENT)
     response = client.patch(
         "/api/auth/me",
         json={"email": "hacked@example.com", "role": "admin", "name": "Ada"},
@@ -366,7 +365,7 @@ def test_profile_edit_ignores_email_and_role(client):
 
 
 def test_profile_edit_rejects_empty_body(client):
-    signup = client.post("/api/auth/signup", json=PATIENT).get_json()
+    signup = signup_and_login(client, PATIENT)
     response = client.patch(
         "/api/auth/me", json={}, headers=_auth(signup["access_token"])
     )
@@ -375,10 +374,10 @@ def test_profile_edit_rejects_empty_body(client):
 
 def test_profile_edit_rejects_duplicate_phone(client):
     client.post("/api/auth/signup", json=PATIENT)
-    other = client.post(
-        "/api/auth/signup",
-        json={**PATIENT, "email": "bob@example.com", "phone_number": "+919876543299"},
-    ).get_json()
+    other = signup_and_login(
+        client,
+        {**PATIENT, "email": "bob@example.com", "phone_number": "+919876543299"},
+    )
     response = client.patch(
         "/api/auth/me",
         json={"phone_number": "+919876543210"},
@@ -389,7 +388,7 @@ def test_profile_edit_rejects_duplicate_phone(client):
 
 
 def test_profile_edit_validates_phone_and_dob(client):
-    signup = client.post("/api/auth/signup", json=PATIENT).get_json()
+    signup = signup_and_login(client, PATIENT)
     headers = _auth(signup["access_token"])
     bad_phone = client.patch(
         "/api/auth/me", json={"phone_number": "9876543210"}, headers=headers

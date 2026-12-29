@@ -12,7 +12,7 @@ from app.models.patient_link import PatientLink
 from app.models.user import User
 from app.security.passwords import hash_password
 from app.security.time import utcnow
-from tests.auth_helpers import otp_login
+from tests.auth_helpers import otp_login, signup_and_login
 
 IST = ZoneInfo("Asia/Kolkata")
 
@@ -110,9 +110,7 @@ def _admin_token(app, client):
 
 
 def _patient_token(client, payload=None):
-    return client.post("/api/auth/signup", json=payload or PATIENT).get_json()[
-        "access_token"
-    ]
+    return signup_and_login(client, payload or PATIENT)["access_token"]
 
 
 def _create_doctor(app, client):

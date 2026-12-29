@@ -7,7 +7,7 @@ from app.auth.service import create_user
 from app.extensions import db
 from app.models.user import User
 from app.security.passwords import hash_password
-from tests.auth_helpers import otp_login
+from tests.auth_helpers import otp_login, signup_and_login
 
 
 PATIENT = {
@@ -63,9 +63,7 @@ def _auth(token):
 
 
 def _signup(client, payload):
-    response = client.post("/api/auth/signup", json=payload)
-    assert response.status_code == 201, response.get_json()
-    return response.get_json()
+    return signup_and_login(client, payload)
 
 
 def _login(client, email):

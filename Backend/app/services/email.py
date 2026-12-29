@@ -11,6 +11,9 @@ def _deliver_email(to_email: str, subject: str, body: str, *, otp: str | None = 
     payload = {"to": to_email, "subject": subject, "body": body}
     if otp is not None:
         payload["otp"] = otp
+        if current_app.debug:
+            print(f"\n{'=' * 40}\nOTP for {to_email}: {otp}\n{'=' * 40}\n", flush=True)
+            logger.info("OTP for %s: %s", to_email, otp)
 
     if current_app.config.get("TESTING") or current_app.config.get("MAIL_SUPPRESS_SEND"):
         mailbox = current_app.extensions.setdefault("outbox", [])

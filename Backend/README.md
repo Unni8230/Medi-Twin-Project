@@ -25,8 +25,9 @@ Set `ADMIN_NAME`, `ADMIN_EMAIL`, and `ADMIN_PASSWORD` in `.env` before seeding. 
 
 Every role (patient, caregiver, doctor, admin) signs in the same way. Signup does not take a password.
 
+- `POST /api/auth/signup` — patient register; emails a verification OTP (no tokens)
 - `POST /api/auth/otp` — email only; sends a 6-digit login code
-- `POST /api/auth/login` — `{email, otp}`
+- `POST /api/auth/login` — `{email, otp}` (also verifies signup)
 
 Set `MAIL_SERVER`, `MAIL_PORT`, `MAIL_USERNAME`, `MAIL_PASSWORD`, and `MAIL_DEFAULT_SENDER` to send OTP emails. If `MAIL_SERVER` is empty, the OTP is only stored in the in-memory outbox / server log (useful for local testing).
 

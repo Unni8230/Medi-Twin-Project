@@ -27,8 +27,8 @@ SWAGGER_TEMPLATE = {
         {
             "name": "Auth",
             "description": (
-                "Signup (no password), then email OTP login: POST /otp then POST /login. "
-                "Also refresh, logout, current user, and profile edit."
+                "Patient signup emails a verification OTP; complete with POST /login. "
+                "Later logins: POST /otp then POST /login. Also refresh, logout, me, and profile."
             ),
         },
         {
@@ -83,7 +83,10 @@ SWAGGER_TEMPLATE = {
         },
         "SignupRequest": {
             "type": "object",
-            "description": "No password. After signup, later sessions use email + OTP.",
+            "description": (
+                "No password. Creates the patient and emails a verification OTP. "
+                "Complete signup with POST /api/auth/login {email, otp}."
+            ),
             "required": [
                 "name",
                 "gender",
@@ -120,6 +123,7 @@ SWAGGER_TEMPLATE = {
         },
         "LoginOtpResponse": {
             "type": "object",
+            "description": "Returned by POST /otp, POST /signup, and the /forgot-password alias.",
             "properties": {
                 "message": {"type": "string", "example": "A login code has been sent to your email."},
                 "email": {"type": "string", "example": "ada@example.com"},
@@ -132,7 +136,10 @@ SWAGGER_TEMPLATE = {
         },
         "LoginRequest": {
             "type": "object",
-            "description": "Step 2 of login. Email + the 6-digit OTP from POST /api/auth/otp. No password.",
+            "description": (
+                "Verify email OTP and issue tokens. Use after POST /api/auth/otp "
+                "or after patient POST /api/auth/signup. No password."
+            ),
             "required": ["email", "otp"],
             "properties": {
                 "email": {"type": "string", "example": "ada@example.com"},

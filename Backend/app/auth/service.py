@@ -18,6 +18,7 @@ from app.services.email import send_caregiver_added, send_login_otp
 INVALID_LOGIN = "Invalid or expired verification code."
 INVALID_REFRESH = "Refresh token is invalid."
 LOGIN_OTP_MESSAGE = "A login code has been sent to your email."
+SIGNUP_OTP_MESSAGE = "Account created. A verification code has been sent to your email."
 NO_ACCOUNT_FOR_EMAIL = "No account found with that email."
 INVALID_OTP = "Invalid or expired verification code."
 
@@ -139,6 +140,16 @@ def request_login_otp(email: str) -> dict:
     db.session.commit()
     send_login_otp(user.email, otp)
     response = {"message": LOGIN_OTP_MESSAGE, "email": user.email}
+    if current_app.debug:
+        response["otp"] = otp
+    return response
+
+
+def send_signup_otp(user: User) -> dict:
+    otp = create_password_reset_otp(user)
+    db.session.commit()
+    send_login_otp(user.email, otp)
+    response = {"message": SIGNUP_OTP_MESSAGE, "email": user.email}
     if current_app.debug:
         response["otp"] = otp
     return response

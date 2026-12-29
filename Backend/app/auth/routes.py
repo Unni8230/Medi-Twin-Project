@@ -16,10 +16,10 @@ from app.auth.service import (
     AuthError,
     change_password,
     create_user,
-    issue_token_pair,
     login_with_otp,
     logout,
     request_login_otp,
+    send_signup_otp,
     reset_password_with_otp,
     rotate_refresh_token,
     update_profile,
@@ -52,7 +52,8 @@ def _validation_details(exc: AuthError) -> dict:
 def signup():
     """
     Register a patient
-    Only the patient role can self-signup. No password. Later logins use email + OTP.
+    Creates the account and emails a 6-digit verification code. No tokens yet.
+    Verify with POST /api/auth/login using email + OTP. Resend with POST /api/auth/otp.
     Caregivers are created by a patient via POST /api/patients/me/caregiver.
     ---
     tags:
@@ -67,9 +68,9 @@ def signup():
           $ref: '#/definitions/SignupRequest'
     responses:
       201:
-        description: Account created and tokens issued
+        description: Account created and verification OTP sent
         schema:
-          $ref: '#/definitions/AuthResponse'
+          $ref: '#/definitions/LoginOtpResponse'
       409:
         description: Email or phone already exists
         schema:
@@ -121,8 +122,8 @@ def request_otp():
 @limiter.limit("10 per minute")
 def login():
     """
-    Log in with email OTP
-    First call POST /api/auth/otp with the email. Then send email + 6-digit code here.
+    Log in or verify signup with email OTP
+    After POST /api/auth/otp (or patient signup), send email + the 6-digit code.
     Patients, caregivers, doctors, and admins use this endpoint.
     ---
     tags:
@@ -409,7 +410,7 @@ def _signup():
         date_of_birth=payload["date_of_birth"],
         phone_number=payload["phone_number"],
     )
-    return issue_token_pair(user), 201
+    return send_signup_otp(user), 201
 
 
 def _request_otp():
