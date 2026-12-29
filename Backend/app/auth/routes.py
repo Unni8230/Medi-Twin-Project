@@ -5,6 +5,7 @@ from marshmallow import ValidationError
 from app.auth.schemas import (
     ChangePasswordSchema,
     ForgotPasswordSchema,
+    LoginOtpRequestSchema,
     LoginSchema,
     ProfileUpdateSchema,
     RefreshSchema,
@@ -13,12 +14,12 @@ from app.auth.schemas import (
 )
 from app.auth.service import (
     AuthError,
-    authenticate,
     change_password,
     create_user,
     issue_token_pair,
+    login_with_otp,
     logout,
-    request_password_reset,
+    request_login_otp,
     reset_password_with_otp,
     rotate_refresh_token,
     update_profile,
@@ -51,7 +52,8 @@ def _validation_details(exc: AuthError) -> dict:
 def signup():
     """
     Register a patient
-    Only the patient role can self-signup. Doctor and admin roles are rejected.
+    Only the patient role can self-signup. No password. Later logins use email + OTP.
+    Caregivers are created by a patient via POST /api/patients/me/caregiver.
     ---
     tags:
       - Auth
@@ -80,13 +82,48 @@ def signup():
     return _handle(lambda: _signup())
 
 
+@auth_bp.post("/otp")
+@limiter.limit("5 per minute")
+def request_otp():
+    """
+    Request a login OTP
+    Emails a 6-digit code if the account exists; otherwise returns 404.
+    In debug mode the success response also includes the OTP as `otp`.
+    ---
+    tags:
+      - Auth
+    consumes:
+      - application/json
+    parameters:
+      - in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/LoginOtpRequest'
+    responses:
+      200:
+        description: OTP sent
+        schema:
+          $ref: '#/definitions/LoginOtpResponse'
+      404:
+        description: No account found for that email
+        schema:
+          $ref: '#/definitions/Error'
+      422:
+        description: Validation failed
+        schema:
+          $ref: '#/definitions/Error'
+    """
+    return _handle(_request_otp)
+
+
 @auth_bp.post("/login")
 @limiter.limit("10 per minute")
 def login():
     """
-    Log in
-    Returns an access token and a refresh token. Lifetimes come from JWT_ACCESS_TOKEN_MINUTES
-    and JWT_REFRESH_TOKEN_MINUTES in .env.
+    Log in with email OTP
+    First call POST /api/auth/otp with the email. Then send email + 6-digit code here.
+    Patients, caregivers, doctors, and admins use this endpoint.
     ---
     tags:
       - Auth
@@ -104,7 +141,7 @@ def login():
         schema:
           $ref: '#/definitions/AuthResponse'
       401:
-        description: Email or password rejected
+        description: Invalid or expired OTP
         schema:
           $ref: '#/definitions/Error'
       422:
@@ -210,7 +247,7 @@ def me():
 def update_me():
     """
     Edit my profile
-    Patients and doctors can update their own name, gender, date of birth, and phone number.
+    Patients, caregivers, and doctors can update their own name, gender, date of birth, and phone number.
     Send only the fields to change. Email and role cannot be changed here.
     ---
     tags:
@@ -235,7 +272,7 @@ def update_me():
         schema:
           $ref: '#/definitions/Error'
       403:
-        description: Role cannot edit profile here (admin)
+        description: Role cannot edit profile here (admin only)
         schema:
           $ref: '#/definitions/Error'
       409:
@@ -255,9 +292,10 @@ def update_me():
 @limiter.limit("5 per minute")
 def change_password_view():
     """
-    Change password
-    Requires the current password. Revokes all refresh tokens after a successful change.
+    Change stored password (legacy, unused for login)
+    Login is email + OTP for every role. This only updates an unused password hash.
     ---
+    deprecated: true
     tags:
       - Auth
     security:
@@ -291,10 +329,10 @@ def change_password_view():
 @limiter.limit("5 per minute")
 def forgot_password_view():
     """
-    Request password reset OTP
-    Emails a 6-digit OTP if the account exists; otherwise returns 404.
-    In debug mode the success response also includes the OTP as `otp`.
+    Request a login OTP (alias of POST /api/auth/otp)
+    Prefer POST /api/auth/otp. Same body and response: emails a 6-digit login code.
     ---
+    deprecated: true
     tags:
       - Auth
     consumes:
@@ -304,12 +342,12 @@ def forgot_password_view():
         name: body
         required: true
         schema:
-          $ref: '#/definitions/ForgotPasswordRequest'
+          $ref: '#/definitions/LoginOtpRequest'
     responses:
       200:
         description: OTP sent
         schema:
-          $ref: '#/definitions/MessageResponse'
+          $ref: '#/definitions/LoginOtpResponse'
       404:
         description: No account found for that email
         schema:
@@ -326,9 +364,10 @@ def forgot_password_view():
 @limiter.limit("5 per minute")
 def reset_password_view():
     """
-    Reset password with email OTP
-    Body needs email, the 6-digit OTP, and the new password.
+    Reset stored password (legacy, unused for login)
+    Login is email + OTP for every role. This only updates an unused password hash.
     ---
+    deprecated: true
     tags:
       - Auth
     consumes:
@@ -366,12 +405,20 @@ def _signup():
         role=payload["role"],
         name=payload["name"],
         email=payload["email"],
-        password=payload["password"],
         gender=payload["gender"],
         date_of_birth=payload["date_of_birth"],
         phone_number=payload["phone_number"],
     )
     return issue_token_pair(user), 201
+
+
+def _request_otp():
+    data = _require_json()
+    try:
+        payload = LoginOtpRequestSchema().load(data)
+    except ValidationError as exc:
+        raise AuthError("validation_error", "Request validation failed.", 422) from exc
+    return request_login_otp(payload["email"]), 200
 
 
 def _login():
@@ -380,8 +427,7 @@ def _login():
         payload = LoginSchema().load(data)
     except ValidationError as exc:
         raise AuthError("validation_error", "Request validation failed.", 422) from exc
-    user = authenticate(payload["email"], payload["password"])
-    return issue_token_pair(user), 200
+    return login_with_otp(payload["email"], payload["otp"]), 200
 
 
 def _refresh():
@@ -435,7 +481,7 @@ def _forgot_password():
         payload = ForgotPasswordSchema().load(data)
     except ValidationError as exc:
         raise AuthError("validation_error", "Request validation failed.", 422) from exc
-    return request_password_reset(payload["email"]), 200
+    return request_login_otp(payload["email"]), 200
 
 
 def _reset_password():

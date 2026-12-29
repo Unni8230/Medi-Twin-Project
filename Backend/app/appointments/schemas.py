@@ -101,6 +101,7 @@ class BookAppointmentSchema(Schema):
     doctor_id = fields.String(required=True, validate=Length(min=1, max=36))
     date = DMYField(required=True)
     time = HHMMField(required=True)
+    patient_id = fields.String(required=False, validate=Length(min=1, max=36))
 
     @validates("date")
     def date_not_past(self, value: date, **_kwargs):

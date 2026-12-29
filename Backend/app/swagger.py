@@ -3,7 +3,12 @@ SWAGGER_TEMPLATE = {
     "info": {
         "title": "MediTwin API",
         "description": (
-            "Authentication, doctor schedules, appointments, and patient dependent links. "
+            "Authentication, doctor schedules, appointments, and patient–caregiver links. "
+            "Login is passwordless for every role (patient, caregiver, doctor, admin): "
+            "1) POST /api/auth/otp with {email}  2) POST /api/auth/login with {email, otp}. "
+            "Patients self-signup with no password. Caregivers cannot self-signup; a patient creates or links them. "
+            "A patient has at most one caregiver. A caregiver may have many patients and can "
+            "list, book, reschedule, and cancel that patient's appointments. "
             "All appointment date/times are IST (Asia/Kolkata). "
             "Send the access token as 'Authorization: Bearer <token>'."
         ),
@@ -21,14 +26,30 @@ SWAGGER_TEMPLATE = {
     "tags": [
         {
             "name": "Auth",
-            "description": "Signup, login, refresh, logout, current user, profile edit, and password",
+            "description": (
+                "Signup (no password), then email OTP login: POST /otp then POST /login. "
+                "Also refresh, logout, current user, and profile edit."
+            ),
         },
-        {"name": "Admin", "description": "Admin-only doctor accounts and schedules"},
+        {
+            "name": "Admin",
+            "description": (
+                "Admin-only doctor accounts and schedules. "
+                "Creating a doctor does not set a password; the doctor logs in with email + OTP."
+            ),
+        },
         {"name": "Doctors", "description": "Doctor search, slots, availability, and doctor views"},
-        {"name": "Appointments", "description": "Patient booking, reschedule, and cancel"},
+        {
+            "name": "Appointments",
+            "description": "Patient booking plus caregiver booking on behalf of a linked patient",
+        },
         {
             "name": "Patients",
-            "description": "Patient linked doctors and dependent/parent links",
+            "description": "Patient linked doctors and the single caregiver link",
+        },
+        {
+            "name": "Caregivers",
+            "description": "Caregiver view of linked patients (view/remove only)",
         },
     ],
     "definitions": {
@@ -62,13 +83,13 @@ SWAGGER_TEMPLATE = {
         },
         "SignupRequest": {
             "type": "object",
+            "description": "No password. After signup, later sessions use email + OTP.",
             "required": [
                 "name",
                 "gender",
                 "date_of_birth",
                 "phone_number",
                 "email",
-                "password",
                 "role",
             ],
             "properties": {
@@ -81,16 +102,45 @@ SWAGGER_TEMPLATE = {
                     "description": "Indian mobile number: +91 followed by exactly 10 digits.",
                 },
                 "email": {"type": "string", "example": "ada@example.com"},
-                "password": {"type": "string", "example": "SecretPass1"},
-                "role": {"type": "string", "enum": ["patient"], "example": "patient"},
+                "role": {
+                    "type": "string",
+                    "enum": ["patient"],
+                    "example": "patient",
+                    "description": "Only patient can self-signup. Caregivers are invited by a patient.",
+                },
+            },
+        },
+        "LoginOtpRequest": {
+            "type": "object",
+            "description": "Step 1 of login. Emails a 6-digit code. Same for patient, caregiver, doctor, and admin.",
+            "required": ["email"],
+            "properties": {
+                "email": {"type": "string", "example": "ada@example.com"},
+            },
+        },
+        "LoginOtpResponse": {
+            "type": "object",
+            "properties": {
+                "message": {"type": "string", "example": "A login code has been sent to your email."},
+                "email": {"type": "string", "example": "ada@example.com"},
+                "otp": {
+                    "type": "string",
+                    "example": "123456",
+                    "description": "Only present when debug mode is on. Use this value in POST /api/auth/login.",
+                },
             },
         },
         "LoginRequest": {
             "type": "object",
-            "required": ["email", "password"],
+            "description": "Step 2 of login. Email + the 6-digit OTP from POST /api/auth/otp. No password.",
+            "required": ["email", "otp"],
             "properties": {
                 "email": {"type": "string", "example": "ada@example.com"},
-                "password": {"type": "string", "example": "SecretPass1"},
+                "otp": {
+                    "type": "string",
+                    "example": "123456",
+                    "description": "6-digit code from the login email (or from the /otp response in debug).",
+                },
             },
         },
         "RefreshRequest": {
@@ -105,6 +155,7 @@ SWAGGER_TEMPLATE = {
         },
         "DoctorCreateRequest": {
             "type": "object",
+            "description": "No password. The doctor logs in with POST /api/auth/otp then POST /api/auth/login.",
             "required": [
                 "name",
                 "gender",
@@ -112,7 +163,6 @@ SWAGGER_TEMPLATE = {
                 "phone_number",
                 "email",
                 "specialization",
-                "password",
             ],
             "properties": {
                 "name": {"type": "string", "example": "Mary Seacole"},
@@ -125,12 +175,11 @@ SWAGGER_TEMPLATE = {
                 },
                 "email": {"type": "string", "example": "mary@example.com"},
                 "specialization": {"type": "string", "example": "Neurology"},
-                "password": {"type": "string", "example": "DoctorPass1"},
             },
         },
         "DoctorUpdateRequest": {
             "type": "object",
-            "description": "Partial update. Send at least one field.",
+            "description": "Partial update. Send at least one field. No password; login is email + OTP.",
             "properties": {
                 "name": {"type": "string", "example": "Mary Seacole"},
                 "gender": {"type": "string", "enum": ["male", "female", "other"], "example": "female"},
@@ -142,7 +191,6 @@ SWAGGER_TEMPLATE = {
                 },
                 "email": {"type": "string", "example": "mary@example.com"},
                 "specialization": {"type": "string", "example": "Cardiology"},
-                "password": {"type": "string", "example": "NewDoctorPass1"},
             },
         },
         "AuthResponse": {
@@ -172,7 +220,7 @@ SWAGGER_TEMPLATE = {
         "ProfileUpdateRequest": {
             "type": "object",
             "description": (
-                "Partial update for patients and doctors. Send at least one field. "
+                "Partial update for patients, caregivers, and doctors. Send at least one field. "
                 "Email and role cannot be changed here."
             ),
             "properties": {
@@ -188,21 +236,16 @@ SWAGGER_TEMPLATE = {
         },
         "ChangePasswordRequest": {
             "type": "object",
+            "description": "Legacy. Does not affect login; all roles sign in with email + OTP.",
             "required": ["current_password", "new_password"],
             "properties": {
                 "current_password": {"type": "string", "example": "SecretPass1"},
                 "new_password": {"type": "string", "example": "SecretPass2"},
             },
         },
-        "ForgotPasswordRequest": {
-            "type": "object",
-            "required": ["email"],
-            "properties": {
-                "email": {"type": "string", "example": "ada@example.com"},
-            },
-        },
         "ResetPasswordRequest": {
             "type": "object",
+            "description": "Legacy. Does not affect login; all roles sign in with email + OTP.",
             "required": ["email", "otp", "new_password"],
             "properties": {
                 "email": {"type": "string", "example": "ada@example.com"},
@@ -372,6 +415,13 @@ SWAGGER_TEMPLATE = {
                 "doctor_id": {"type": "string"},
                 "date": {"type": "string", "example": "24/11/2026"},
                 "time": {"type": "string", "example": "10:00"},
+                "patient_id": {
+                    "type": "string",
+                    "description": (
+                        "Required when a caregiver books. "
+                        "Patients omit this (always book for themselves)."
+                    ),
+                },
             },
         },
         "RescheduleAppointmentRequest": {
@@ -388,6 +438,10 @@ SWAGGER_TEMPLATE = {
                 "id": {"type": "string"},
                 "patient_id": {"type": "string"},
                 "doctor_id": {"type": "string"},
+                "booked_by_id": {
+                    "type": "string",
+                    "description": "User who created the booking (patient or caregiver).",
+                },
                 "date": {"type": "string", "example": "24/11/2026"},
                 "time": {"type": "string", "example": "10:00"},
                 "end_time": {"type": "string", "example": "11:00"},
@@ -445,20 +499,18 @@ SWAGGER_TEMPLATE = {
                 "sibling",
                 "other",
             ],
-            "description": "Who the dependent is relative to the manager.",
+            "description": "Who the caregiver is relative to the patient.",
         },
-        "PatientLink": {
+        "CaregiverLinkSummary": {
             "type": "object",
             "properties": {
-                "id": {
-                    "type": "string",
-                    "description": "Link id. Use this for revoke endpoints.",
-                },
+                "id": {"type": "string", "description": "Link id."},
                 "relationship": {"$ref": "#/definitions/Relationship"},
                 "status": {
                     "type": "string",
                     "enum": ["pending", "active", "revoked"],
                 },
+                "message": {"type": "string"},
             },
         },
         "AdminPatientLink": {
@@ -470,54 +522,57 @@ SWAGGER_TEMPLATE = {
                     "type": "string",
                     "enum": ["pending", "active", "revoked"],
                 },
-                "manager_name": {"type": "string"},
-                "dependent_name": {"type": "string"},
+                "caregiver_name": {"type": "string"},
+                "patient_name": {"type": "string"},
             },
         },
-        "CreateDependentRequest": {
+        "CreateCaregiverRequest": {
             "type": "object",
+            "description": "No password. The new caregiver logs in with this email and OTP.",
             "required": [
                 "name",
                 "gender",
                 "date_of_birth",
                 "phone_number",
                 "email",
-                "password",
                 "relationship",
             ],
             "properties": {
-                "name": {"type": "string", "example": "Alan Turing"},
+                "name": {"type": "string", "example": "Ada Lovelace"},
                 "gender": {"type": "string", "enum": ["male", "female", "other"]},
-                "date_of_birth": {"type": "string", "example": "23/06/2012"},
+                "date_of_birth": {"type": "string", "example": "10/12/1975"},
                 "phone_number": {"type": "string", "example": "+919876543299"},
-                "email": {"type": "string", "example": "alan@example.com"},
-                "password": {"type": "string", "example": "SecretPass1"},
+                "email": {"type": "string", "example": "ada.care@example.com"},
                 "relationship": {"$ref": "#/definitions/Relationship"},
             },
         },
-        "LinkDependentRequest": {
+        "LinkCaregiverRequest": {
             "type": "object",
             "required": ["email", "relationship"],
             "properties": {
-                "email": {"type": "string", "example": "alan@example.com"},
+                "email": {"type": "string", "example": "ada.care@example.com"},
                 "relationship": {"$ref": "#/definitions/Relationship"},
             },
         },
-        "ConfirmDependentLinkRequest": {
+        "ConfirmCaregiverLinkRequest": {
             "type": "object",
             "required": ["otp"],
             "properties": {
-                "email": {"type": "string", "example": "alan@example.com"},
+                "email": {"type": "string", "example": "ada.care@example.com"},
                 "link_id": {"type": "string"},
                 "otp": {"type": "string", "example": "123456"},
             },
         },
-        "DependentCard": {
+        "CaregiverCard": {
             "type": "object",
             "properties": {
                 "id": {
                     "type": "string",
-                    "description": "Link id. Use with DELETE /patients/me/dependents/{id}.",
+                    "description": "Link id.",
+                },
+                "user_id": {
+                    "type": "string",
+                    "description": "Caregiver user id.",
                 },
                 "name": {"type": "string"},
                 "email": {"type": "string"},
@@ -531,14 +586,22 @@ SWAGGER_TEMPLATE = {
                 },
             },
         },
-        "ParentCard": {
+        "CaregiverPatientCard": {
             "type": "object",
             "properties": {
                 "id": {
                     "type": "string",
-                    "description": "Link id. Use with DELETE /patients/me/parents/{id}.",
+                    "description": "Link id. Use with DELETE /caregivers/me/patients/{id}.",
                 },
-                "name": {"type": "string", "example": "Ada Lovelace"},
+                "user_id": {
+                    "type": "string",
+                    "description": "Patient user id.",
+                },
+                "name": {"type": "string"},
+                "email": {"type": "string"},
+                "gender": {"type": "string"},
+                "date_of_birth": {"type": "string"},
+                "phone_number": {"type": "string"},
                 "relationship": {"$ref": "#/definitions/Relationship"},
             },
         },
@@ -554,10 +617,22 @@ SWAGGER_TEMPLATE = {
                 "relationship": {"$ref": "#/definitions/Relationship"},
             },
         },
-        "DependentCreatedResponse": {
+        "MyCaregiverResponse": {
             "type": "object",
             "properties": {
+                "caregiver": {
+                    "description": "The patient's one caregiver, or null.",
+                    "x-nullable": True,
+                    "$ref": "#/definitions/CaregiverCard",
+                }
+            },
+        },
+        "CaregiverCreatedResponse": {
+            "type": "object",
+            "description": "Account is active immediately. Caregiver logs in with email + OTP.",
+            "properties": {
                 "id": {"type": "string"},
+                "user_id": {"type": "string"},
                 "name": {"type": "string"},
                 "email": {"type": "string"},
                 "gender": {"type": "string"},
@@ -565,9 +640,13 @@ SWAGGER_TEMPLATE = {
                 "phone_number": {"type": "string"},
                 "relationship": {"$ref": "#/definitions/Relationship"},
                 "status": {"type": "string", "example": "active"},
+                "message": {
+                    "type": "string",
+                    "example": "Caregiver invited. They log in with email and OTP.",
+                },
             },
         },
-        "LinkDependentResponse": {
+        "LinkCaregiverResponse": {
             "type": "object",
             "properties": {
                 "message": {"type": "string"},
@@ -582,25 +661,12 @@ SWAGGER_TEMPLATE = {
                 },
             },
         },
-        "PaginatedDependentList": {
+        "PaginatedCaregiverPatientList": {
             "type": "object",
             "properties": {
                 "items": {
                     "type": "array",
-                    "items": {"$ref": "#/definitions/DependentCard"},
-                },
-                "page": {"type": "integer"},
-                "page_size": {"type": "integer"},
-                "total": {"type": "integer"},
-                "total_pages": {"type": "integer"},
-            },
-        },
-        "PaginatedParentList": {
-            "type": "object",
-            "properties": {
-                "items": {
-                    "type": "array",
-                    "items": {"$ref": "#/definitions/ParentCard"},
+                    "items": {"$ref": "#/definitions/CaregiverPatientCard"},
                 },
                 "page": {"type": "integer"},
                 "page_size": {"type": "integer"},

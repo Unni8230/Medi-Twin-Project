@@ -48,19 +48,36 @@ def _deliver_email(to_email: str, subject: str, body: str, *, otp: str | None = 
 
 
 def send_password_reset_otp(to_email: str, otp: str) -> None:
-    subject = "MediTwin password reset code"
+    send_login_otp(to_email, otp)
+
+
+def send_login_otp(to_email: str, otp: str) -> None:
+    subject = "MediTwin login code"
     body = (
-        f"Your MediTwin password reset code is {otp}.\n\n"
+        f"Your MediTwin login code is {otp}.\n\n"
         "It expires in 10 minutes. If you did not request this, ignore this email.\n"
     )
     _deliver_email(to_email, subject, body, otp=otp)
 
 
 def send_patient_link_otp(to_email: str, otp: str, manager_name: str) -> None:
-    subject = "MediTwin patient link verification"
+    subject = "MediTwin caregiver link verification"
     body = (
-        f"{manager_name} wants to link your MediTwin account under their care.\n\n"
-        f"Your verification code is {otp}.\n\n"
+        f"{manager_name} wants to add you as their MediTwin caregiver.\n\n"
+        f"Your verification code is {otp}. Share it with them to confirm the link.\n\n"
         "It expires in 10 minutes. If you did not expect this, ignore this email.\n"
+    )
+    _deliver_email(to_email, subject, body, otp=otp)
+
+
+def send_caregiver_invite_otp(to_email: str, otp: str, patient_name: str) -> None:
+    send_caregiver_added(to_email, patient_name, otp=otp)
+
+
+def send_caregiver_added(to_email: str, patient_name: str, *, otp: str | None = None) -> None:
+    subject = "MediTwin caregiver invite"
+    body = (
+        f"{patient_name} added you as their MediTwin caregiver.\n\n"
+        "Open the app and log in with this email. We will send a one-time code.\n"
     )
     _deliver_email(to_email, subject, body, otp=otp)

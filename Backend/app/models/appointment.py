@@ -25,6 +25,7 @@ class Appointment(db.Model):
     id = db.Column(db.String(36), primary_key=True, default=_uuid)
     patient_id = db.Column(db.String(36), db.ForeignKey("users.id"), nullable=False)
     doctor_id = db.Column(db.String(36), db.ForeignKey("users.id"), nullable=False)
+    booked_by_id = db.Column(db.String(36), db.ForeignKey("users.id"), nullable=True)
     start_at = db.Column(db.DateTime, nullable=False)
     end_at = db.Column(db.DateTime, nullable=False)
     status = db.Column(db.String(20), nullable=False, default="scheduled", index=True)
@@ -35,6 +36,7 @@ class Appointment(db.Model):
 
     patient = db.relationship("User", foreign_keys=[patient_id])
     doctor = db.relationship("User", foreign_keys=[doctor_id])
+    booked_by = db.relationship("User", foreign_keys=[booked_by_id])
 
     def to_public(self) -> dict:
         start_ist = utc_naive_to_ist(self.start_at)
@@ -43,6 +45,7 @@ class Appointment(db.Model):
             "id": self.id,
             "patient_id": self.patient_id,
             "doctor_id": self.doctor_id,
+            "booked_by_id": self.booked_by_id,
             "date": format_ist_date(start_ist.date()),
             "time": format_hhmm(start_ist.time()),
             "end_time": format_hhmm(end_ist.time()),

@@ -13,13 +13,13 @@ from app.models.user import User
 from app.security.passwords import dummy_verify, hash_password, verify_password
 from app.security.time import from_timestamp, utcnow
 from app.security.tokens import hash_jti
-from app.services.email import send_password_reset_otp
+from app.services.email import send_caregiver_added, send_login_otp
 
-INVALID_LOGIN = "Invalid email or password."
+INVALID_LOGIN = "Invalid or expired verification code."
 INVALID_REFRESH = "Refresh token is invalid."
-FORGOT_PASSWORD_MESSAGE = "A password reset code has been sent to your email."
+LOGIN_OTP_MESSAGE = "A login code has been sent to your email."
 NO_ACCOUNT_FOR_EMAIL = "No account found with that email."
-INVALID_OTP = "Invalid or expired reset code."
+INVALID_OTP = "Invalid or expired verification code."
 
 
 class AuthError(Exception):
@@ -34,7 +34,7 @@ def create_user(
     role: str,
     name: str,
     email: str,
-    password: str,
+    password: str | None = None,
     gender: str | None = None,
     date_of_birth=None,
     phone_number: str | None = None,
@@ -57,7 +57,7 @@ def create_user(
         date_of_birth=date_of_birth,
         phone_number=phone_number,
         specialization=specialization.strip() if specialization else None,
-        password_hash=hash_password(password),
+        password_hash=hash_password(password or secrets.token_urlsafe(32)),
         is_active=True,
     )
     db.session.add(user)
@@ -129,14 +129,50 @@ def deactivate_doctor(doctor_id: str) -> User:
     return doctor
 
 
-def authenticate(email: str, password: str) -> User:
-    user = User.query.filter_by(email=email.strip().lower()).first()
-    if user is None:
-        dummy_verify(password)
+def request_login_otp(email: str) -> dict:
+    normalized = email.strip().lower()
+    user = User.query.filter_by(email=normalized).first()
+    if user is None or not user.is_active:
+        raise AuthError("not_found", NO_ACCOUNT_FOR_EMAIL, 404)
+
+    otp = create_password_reset_otp(user)
+    db.session.commit()
+    send_login_otp(user.email, otp)
+    response = {"message": LOGIN_OTP_MESSAGE, "email": user.email}
+    if current_app.debug:
+        response["otp"] = otp
+    return response
+
+
+def login_with_otp(email: str, otp: str) -> dict:
+    normalized = email.strip().lower()
+    user = User.query.filter_by(email=normalized).first()
+    if user is None or not user.is_active:
+        dummy_verify(otp)
         raise AuthError("unauthorized", INVALID_LOGIN, 401)
-    if not verify_password(user.password_hash, password) or not user.is_active:
+
+    record = (
+        PasswordResetOtp.query.filter_by(user_id=user.id, used_at=None)
+        .order_by(PasswordResetOtp.created_at.desc())
+        .first()
+    )
+    if record is None or record.expires_at <= utcnow():
         raise AuthError("unauthorized", INVALID_LOGIN, 401)
-    return user
+
+    max_attempts = int(current_app.config["PASSWORD_RESET_OTP_MAX_ATTEMPTS"])
+    if record.attempt_count >= max_attempts:
+        raise AuthError("unauthorized", INVALID_LOGIN, 401)
+
+    if not verify_password(record.otp_hash, otp):
+        record.attempt_count += 1
+        if record.attempt_count >= max_attempts:
+            record.used_at = utcnow()
+        db.session.commit()
+        raise AuthError("unauthorized", INVALID_LOGIN, 401)
+
+    record.used_at = utcnow()
+    db.session.flush()
+    return issue_token_pair(user)
 
 
 def issue_token_pair(user: User, replaced: RefreshToken | None = None) -> dict:
@@ -182,7 +218,7 @@ def rotate_refresh_token(raw_token: str) -> dict:
     return issue_token_pair(user, replaced=record)
 
 
-PROFILE_EDITABLE_ROLES = ("patient", "doctor")
+PROFILE_EDITABLE_ROLES = ("patient", "doctor", "caregiver")
 
 
 def update_profile(user_id: str, payload: dict) -> User:
@@ -234,12 +270,7 @@ def change_password(user_id: str, current_password: str, new_password: str) -> N
     _revoke_all(user.id)
 
 
-def request_password_reset(email: str) -> dict:
-    normalized = email.strip().lower()
-    user = User.query.filter_by(email=normalized).first()
-    if user is None or not user.is_active:
-        raise AuthError("not_found", NO_ACCOUNT_FOR_EMAIL, 404)
-
+def create_password_reset_otp(user: User) -> str:
     now = utcnow()
     PasswordResetOtp.query.filter(
         PasswordResetOtp.user_id == user.id,
@@ -248,19 +279,24 @@ def request_password_reset(email: str) -> dict:
 
     otp = f"{secrets.randbelow(1_000_000):06d}"
     minutes = int(current_app.config["PASSWORD_RESET_OTP_MINUTES"])
-    record = PasswordResetOtp(
-        user_id=user.id,
-        otp_hash=hash_password(otp),
-        expires_at=now + timedelta(minutes=minutes),
-        attempt_count=0,
+    db.session.add(
+        PasswordResetOtp(
+            user_id=user.id,
+            otp_hash=hash_password(otp),
+            expires_at=now + timedelta(minutes=minutes),
+            attempt_count=0,
+        )
     )
-    db.session.add(record)
-    db.session.commit()
-    send_password_reset_otp(user.email, otp)
-    response = {"message": FORGOT_PASSWORD_MESSAGE}
-    if current_app.debug:
-        response["otp"] = otp
-    return response
+    return otp
+
+
+def request_password_reset(email: str) -> dict:
+    return request_login_otp(email)
+
+
+def issue_caregiver_invite(user: User, patient_name: str) -> str:
+    send_caregiver_added(user.email, patient_name)
+    return ""
 
 
 def reset_password_with_otp(email: str, otp: str, new_password: str) -> dict:
