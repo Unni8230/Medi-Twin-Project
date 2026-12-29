@@ -6,19 +6,17 @@ from app.appointments.service import linked_doctors_for_patient
 from app.errors import api_error
 from app.patients.links import (
     PatientLinkError,
-    confirm_dependent_link,
-    create_dependent,
+    confirm_caregiver_link,
+    create_caregiver,
+    get_my_caregiver,
     get_viewable_patient_profile,
-    list_dependents,
-    list_parents,
-    request_dependent_link,
-    revoke_as_dependent,
-    revoke_as_manager,
+    request_caregiver_link,
+    revoke_my_caregiver,
 )
 from app.patients.schemas import (
-    ConfirmDependentLinkSchema,
-    CreateDependentSchema,
-    LinkDependentSchema,
+    ConfirmCaregiverLinkSchema,
+    CreateCaregiverSchema,
+    LinkCaregiverSchema,
 )
 from app.security.decorators import role_required
 from app.utils.pagination import parse_pagination_args
@@ -76,12 +74,34 @@ def my_doctors():
     )
 
 
-@patients_bp.post("/me/dependents")
+@patients_bp.get("/me/caregiver")
 @role_required("patient")
-def create_my_dependent():
+def my_caregiver():
     """
-    Create a new dependent patient under me
-    Creates a patient account and an active manager→dependent link immediately.
+    Get my caregiver
+    A patient has at most one caregiver. Returns caregiver null when none is linked.
+    Pending invites are included so the patient can confirm or remove them.
+    ---
+    tags:
+      - Patients
+    security:
+      - Bearer: []
+    responses:
+      200:
+        description: Current caregiver or null
+        schema:
+          $ref: '#/definitions/MyCaregiverResponse'
+    """
+    return _handle(lambda: (get_my_caregiver(get_jwt_identity()), 200))
+
+
+@patients_bp.post("/me/caregiver")
+@role_required("patient")
+def create_my_caregiver():
+    """
+    Create a new caregiver account for me
+    Creates a caregiver user and an active patient→caregiver link immediately.
+    The caregiver logs in with email + OTP. Fails if this patient already has a caregiver.
     ---
     tags:
       - Patients
@@ -94,14 +114,14 @@ def create_my_dependent():
         name: body
         required: true
         schema:
-          $ref: '#/definitions/CreateDependentRequest'
+          $ref: '#/definitions/CreateCaregiverRequest'
     responses:
       201:
-        description: Dependent created with active link
+        description: Caregiver created and invited
         schema:
-          $ref: '#/definitions/DependentCreatedResponse'
+          $ref: '#/definitions/CaregiverCreatedResponse'
       409:
-        description: Email or phone already exists
+        description: Patient already has a caregiver, or email/phone exists
         schema:
           $ref: '#/definitions/Error'
       422:
@@ -109,71 +129,40 @@ def create_my_dependent():
         schema:
           $ref: '#/definitions/Error'
     """
-    return _handle(_create_dependent)
+    return _handle(_create_caregiver)
 
 
-@patients_bp.get("/me/dependents")
+@patients_bp.delete("/me/caregiver")
 @role_required("patient")
-def list_my_dependents():
+def revoke_my_caregiver_view():
     """
-    List my active dependents
-    Returns dependent profile fields plus relationship. id is the link id for revoke.
+    Remove my caregiver
+    Revokes the pending or active caregiver link. The patient can then add another.
     ---
     tags:
       - Patients
     security:
       - Bearer: []
-    parameters:
-      - in: query
-        name: page
-        type: integer
-      - in: query
-        name: page_size
-        type: integer
-    responses:
-      200:
-        description: Paginated dependents
-        schema:
-          $ref: '#/definitions/PaginatedDependentList'
-    """
-    page, page_size = parse_pagination_args()
-    return jsonify(
-        list_dependents(get_jwt_identity(), page=page, page_size=page_size)
-    )
-
-
-@patients_bp.delete("/me/dependents/<link_id>")
-@role_required("patient")
-def revoke_my_dependent(link_id):
-    """
-    Revoke a dependent link (as manager)
-    ---
-    tags:
-      - Patients
-    security:
-      - Bearer: []
-    parameters:
-      - in: path
-        name: link_id
-        type: string
-        required: true
     responses:
       200:
         description: Link revoked
+        schema:
+          $ref: '#/definitions/CaregiverLinkSummary'
       404:
-        description: Link not found
+        description: No caregiver is linked
         schema:
           $ref: '#/definitions/Error'
     """
-    return _handle(lambda: (revoke_as_manager(get_jwt_identity(), link_id), 200))
+    return _handle(lambda: (revoke_my_caregiver(get_jwt_identity()), 200))
 
 
-@patients_bp.post("/me/dependent-links")
+@patients_bp.post("/me/caregiver-links")
 @role_required("patient")
-def start_dependent_link():
+def start_caregiver_link():
     """
-    Start linking an existing patient by email
-    Sends an OTP to the dependent. Errors clearly if the email is not found.
+    Start linking an existing caregiver by email
+    Emails an OTP to the caregiver. The patient then confirms with POST /api/patients/me/caregiver-links/confirm.
+    The email must already belong to a caregiver account.
     ---
     tags:
       - Patients
@@ -186,33 +175,34 @@ def start_dependent_link():
         name: body
         required: true
         schema:
-          $ref: '#/definitions/LinkDependentRequest'
+          $ref: '#/definitions/LinkCaregiverRequest'
     responses:
       200:
-        description: OTP sent
+        description: OTP sent to the caregiver
         schema:
-          $ref: '#/definitions/LinkDependentResponse'
+          $ref: '#/definitions/LinkCaregiverResponse'
       404:
         description: Email not found
         schema:
           $ref: '#/definitions/Error'
       409:
-        description: Duplicate open link
+        description: Patient already has a caregiver
         schema:
           $ref: '#/definitions/Error'
       422:
-        description: Validation failed
+        description: Email is not a caregiver, or validation failed
         schema:
           $ref: '#/definitions/Error'
     """
     return _handle(_start_link)
 
 
-@patients_bp.post("/me/dependent-links/confirm")
+@patients_bp.post("/me/caregiver-links/confirm")
 @role_required("patient")
-def confirm_my_dependent_link():
+def confirm_my_caregiver_link():
     """
-    Confirm a pending dependent link with OTP
+    Confirm a pending caregiver link with OTP
+    The patient types the 6-digit code that was emailed to the caregiver.
     ---
     tags:
       - Patients
@@ -225,12 +215,12 @@ def confirm_my_dependent_link():
         name: body
         required: true
         schema:
-          $ref: '#/definitions/ConfirmDependentLinkRequest'
+          $ref: '#/definitions/ConfirmCaregiverLinkRequest'
     responses:
       200:
         description: Link activated
         schema:
-          $ref: '#/definitions/DependentCreatedResponse'
+          $ref: '#/definitions/CaregiverCard'
       401:
         description: Invalid OTP
         schema:
@@ -243,65 +233,12 @@ def confirm_my_dependent_link():
     return _handle(_confirm_link)
 
 
-@patients_bp.get("/me/parents")
-@role_required("patient")
-def list_my_parents():
-    """
-    List who linked me (managers/parents)
-    Returns name and relationship only.
-    ---
-    tags:
-      - Patients
-    security:
-      - Bearer: []
-    parameters:
-      - in: query
-        name: page
-        type: integer
-      - in: query
-        name: page_size
-        type: integer
-    responses:
-      200:
-        description: Paginated parents
-        schema:
-          $ref: '#/definitions/PaginatedParentList'
-    """
-    page, page_size = parse_pagination_args()
-    return jsonify(list_parents(get_jwt_identity(), page=page, page_size=page_size))
-
-
-@patients_bp.delete("/me/parents/<link_id>")
-@role_required("patient")
-def revoke_my_parent(link_id):
-    """
-    Revoke a parent link (as dependent)
-    ---
-    tags:
-      - Patients
-    security:
-      - Bearer: []
-    parameters:
-      - in: path
-        name: link_id
-        type: string
-        required: true
-    responses:
-      200:
-        description: Link revoked
-      404:
-        description: Link not found
-        schema:
-          $ref: '#/definitions/Error'
-    """
-    return _handle(lambda: (revoke_as_dependent(get_jwt_identity(), link_id), 200))
-
-
 @patients_bp.get("/<patient_id>/profile")
-@role_required("patient")
+@role_required("patient", "caregiver")
 def patient_profile(patient_id):
     """
-    View a patient profile if self or manager of that patient
+    View a patient profile
+    Allowed for the patient themselves, or their active caregiver.
     ---
     tags:
       - Patients
@@ -331,27 +268,27 @@ def patient_profile(patient_id):
     )
 
 
-def _create_dependent():
+def _create_caregiver():
     data = _require_json()
     try:
-        payload = CreateDependentSchema().load(data)
+        payload = CreateCaregiverSchema().load(data)
     except ValidationError as exc:
         raise PatientLinkError(
             "validation_error", "Request validation failed.", 422, exc.messages
         ) from exc
-    return create_dependent(get_jwt_identity(), payload), 201
+    return create_caregiver(get_jwt_identity(), payload), 201
 
 
 def _start_link():
     data = _require_json()
     try:
-        payload = LinkDependentSchema().load(data)
+        payload = LinkCaregiverSchema().load(data)
     except ValidationError as exc:
         raise PatientLinkError(
             "validation_error", "Request validation failed.", 422, exc.messages
         ) from exc
     return (
-        request_dependent_link(
+        request_caregiver_link(
             get_jwt_identity(),
             email=payload["email"],
             relationship=payload["relationship"],
@@ -363,13 +300,13 @@ def _start_link():
 def _confirm_link():
     data = _require_json()
     try:
-        payload = ConfirmDependentLinkSchema().load(data)
+        payload = ConfirmCaregiverLinkSchema().load(data)
     except ValidationError as exc:
         raise PatientLinkError(
             "validation_error", "Request validation failed.", 422, exc.messages
         ) from exc
     return (
-        confirm_dependent_link(
+        confirm_caregiver_link(
             get_jwt_identity(),
             otp=payload["otp"],
             email=payload.get("email"),

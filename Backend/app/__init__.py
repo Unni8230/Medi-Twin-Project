@@ -44,6 +44,7 @@ def create_app(config_name: str | None = None):
     from app.admin.routes import admin_bp
     from app.appointments.routes import appointments_bp
     from app.auth.routes import auth_bp
+    from app.caregivers.routes import caregivers_bp
     from app.doctors.routes import doctors_bp
     from app.patients.routes import patients_bp
 
@@ -52,6 +53,7 @@ def create_app(config_name: str | None = None):
     app.register_blueprint(doctors_bp, url_prefix="/api/doctors")
     app.register_blueprint(appointments_bp, url_prefix="/api/appointments")
     app.register_blueprint(patients_bp, url_prefix="/api/patients")
+    app.register_blueprint(caregivers_bp, url_prefix="/api/caregivers")
     Swagger(app, template=SWAGGER_TEMPLATE)
     _register_cli(app)
     return app
@@ -85,17 +87,16 @@ def _register_cli(app):
 
     @app.cli.command("seed-demo-patients")
     def seed_demo_patients():
-        """Create demo patient A with patient B linked under A (idempotent)."""
+        """Create a demo patient with one caregiver (idempotent)."""
         from datetime import date
 
         from app.auth.service import create_user
         from app.models.patient_link import PatientLink
-        from app.patients.links import create_dependent
         from app.security.time import utcnow
 
-        patient_a = User.query.filter_by(email="patient.a@example.com").first()
-        if patient_a is None:
-            patient_a = create_user(
+        patient = User.query.filter_by(email="patient.a@example.com").first()
+        if patient is None:
+            patient = create_user(
                 role="patient",
                 name="Demo Patient A",
                 email="patient.a@example.com",
@@ -108,36 +109,35 @@ def _register_cli(app):
         else:
             click.echo("Patient A already exists: patient.a@example.com")
 
-        patient_b = User.query.filter_by(email="patient.b@example.com").first()
-        if patient_b is None:
-            create_dependent(
-                patient_a.id,
-                {
-                    "name": "Demo Patient B",
-                    "gender": "male",
-                    "date_of_birth": date(2012, 3, 10),
-                    "phone_number": "+919000000102",
-                    "email": "patient.b@example.com",
-                    "password": "DemoPass1",
-                    "relationship": "son",
-                },
+        caregiver = User.query.filter_by(email="caregiver.a@example.com").first()
+        if caregiver is None:
+            caregiver = create_user(
+                role="caregiver",
+                name="Demo Caregiver A",
+                email="caregiver.a@example.com",
+                password="DemoPass1",
+                gender="male",
+                date_of_birth=date(1980, 4, 2),
+                phone_number="+919000000201",
             )
-            click.echo("Created patient B under A: patient.b@example.com (relationship: son)")
+            click.echo("Created caregiver A: caregiver.a@example.com")
         else:
-            existing_link = PatientLink.query.filter_by(
-                manager_id=patient_a.id, dependent_id=patient_b.id, status="active"
-            ).first()
-            if existing_link is None:
-                db.session.add(
-                    PatientLink(
-                        manager_id=patient_a.id,
-                        dependent_id=patient_b.id,
-                        relationship="son",
-                        status="active",
-                        accepted_at=utcnow(),
-                    )
+            click.echo("Caregiver A already exists: caregiver.a@example.com")
+
+        existing_link = PatientLink.query.filter_by(
+            manager_id=caregiver.id, dependent_id=patient.id, status="active"
+        ).first()
+        if existing_link is None:
+            db.session.add(
+                PatientLink(
+                    manager_id=caregiver.id,
+                    dependent_id=patient.id,
+                    relationship="father",
+                    status="active",
+                    accepted_at=utcnow(),
                 )
-                db.session.commit()
-                click.echo("Linked existing patient B under A.")
-            else:
-                click.echo("Patient B already linked under A.")
+            )
+            db.session.commit()
+            click.echo("Linked caregiver A to patient A.")
+        else:
+            click.echo("Caregiver A already linked to patient A.")

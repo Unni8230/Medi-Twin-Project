@@ -39,7 +39,7 @@ admin_bp = Blueprint("admin", __name__)
 def create_doctor():
     """
     Create a doctor
-    Only an authenticated admin can create a doctor account.
+    No password. The doctor logs in with POST /api/auth/otp then POST /api/auth/login.
     ---
     tags:
       - Admin
@@ -157,7 +157,7 @@ def get_doctor(doctor_id):
 def patch_doctor(doctor_id):
     """
     Update a doctor
-    Partial update. Send only the fields that should change.
+    Partial update. Send only the fields that should change. No password; login is email + OTP.
     ---
     tags:
       - Admin
@@ -303,7 +303,7 @@ def delete_patient(patient_id):
 @role_required("admin")
 def list_patient_links():
     """
-    List all patient dependent links
+    List all patient–caregiver links
     ---
     tags:
       - Admin
@@ -322,7 +322,7 @@ def list_patient_links():
         enum: [pending, active, revoked]
     responses:
       200:
-        description: Paginated patient links
+        description: Paginated caregiver links
         schema:
           $ref: '#/definitions/PaginatedPatientLinkList'
     """
@@ -337,7 +337,7 @@ def list_patient_links():
 @role_required("admin")
 def revoke_patient_link(link_id):
     """
-    Revoke a patient link
+    Revoke a patient–caregiver link
     ---
     tags:
       - Admin
@@ -772,7 +772,7 @@ def _create_doctor():
         role="doctor",
         name=payload["name"],
         email=payload["email"],
-        password=payload["password"],
+        password=payload.get("password"),
         gender=payload["gender"],
         date_of_birth=payload["date_of_birth"],
         phone_number=payload["phone_number"],

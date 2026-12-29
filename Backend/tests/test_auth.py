@@ -4,6 +4,7 @@ from app import create_app
 from app.extensions import db
 from app.models.user import User
 from app.security.passwords import hash_password
+from tests.auth_helpers import otp_login
 
 
 PATIENT = {
@@ -12,7 +13,6 @@ PATIENT = {
     "date_of_birth": "10/12/1998",
     "phone_number": "+919876543210",
     "email": "ada@example.com",
-    "password": "SecretPass1",
     "role": "patient",
 }
 
@@ -22,7 +22,6 @@ CAREGIVER = {
     "date_of_birth": "09/12/1906",
     "phone_number": "+919876543211",
     "email": "grace@example.com",
-    "password": "SecretPass1",
     "role": "caregiver",
 }
 
@@ -33,7 +32,6 @@ DOCTOR = {
     "phone_number": "+919123456789",
     "email": "mary@example.com",
     "specialization": "Neurology",
-    "password": "DoctorPass1",
 }
 
 
@@ -123,26 +121,9 @@ def test_future_date_rejected(client):
     assert response.status_code == 422
 
 
-def test_weak_password_accepted_backend_does_not_check_strength(client):
-    payload = {**PATIENT, "password": "password"}
-    response = client.post("/api/auth/signup", json=payload)
-    assert response.status_code == 201
-
-
-def test_empty_password_rejected(client):
-    payload = {**PATIENT, "password": ""}
-    response = client.post("/api/auth/signup", json=payload)
-    assert response.status_code == 422
-
-
-def test_login_and_me(client):
+def test_login_and_me(app, client):
     client.post("/api/auth/signup", json=PATIENT)
-    response = client.post(
-        "/api/auth/login",
-        json={"email": "Ada@Example.com", "password": "SecretPass1"},
-    )
-    assert response.status_code == 200
-    body = response.get_json()
+    body = otp_login(client, app, "Ada@Example.com")
     assert "id" not in body["user"]
     assert "country_code" not in body["user"]
     assert body["user"]["phone_number"] == "+919876543210"
@@ -161,15 +142,16 @@ def test_me_requires_token(client):
     assert response.get_json()["error"]["code"] == "unauthorized"
 
 
-def test_invalid_login_message_is_generic(client):
+def test_invalid_login_message_is_generic(app, client):
     client.post("/api/auth/signup", json=PATIENT)
+    client.post("/api/auth/otp", json={"email": "ada@example.com"})
     response = client.post(
         "/api/auth/login",
-        json={"email": "ada@example.com", "password": "WrongPass1"},
+        json={"email": "ada@example.com", "otp": "000000"},
     )
     missing = client.post(
         "/api/auth/login",
-        json={"email": "missing@example.com", "password": "WrongPass1"},
+        json={"email": "missing@example.com", "otp": "000000"},
     )
     assert response.status_code == 401
     assert missing.status_code == 401
@@ -229,11 +211,7 @@ def _admin_token(app, client):
         )
         db.session.add(admin)
         db.session.commit()
-    login = client.post(
-        "/api/auth/login",
-        json={"email": "admin@meditwin.local", "password": "AdminPass1"},
-    )
-    return login.get_json()["access_token"]
+    return otp_login(client, app, "admin@meditwin.local")["access_token"]
 
 
 def test_admin_creates_and_reads_doctor(app, client):
@@ -254,12 +232,8 @@ def test_admin_creates_and_reads_doctor(app, client):
     detail = client.get(f"/api/admin/doctors/{doctor['id']}", headers=_auth(token))
     assert detail.status_code == 200
     assert detail.get_json()["doctor"]["email"] == "mary@example.com"
-    login = client.post(
-        "/api/auth/login",
-        json={"email": "mary@example.com", "password": "DoctorPass1"},
-    )
-    assert login.status_code == 200
-    assert "id" not in login.get_json()["user"]
+    login = otp_login(client, app, "mary@example.com")
+    assert "id" not in login["user"]
 
 
 def test_patient_cannot_create_doctor(client):
@@ -280,27 +254,20 @@ def test_admin_patch_and_delete_doctor(app, client):
 
     patched = client.patch(
         f"/api/admin/doctors/{doctor_id}",
-        json={"specialization": "Cardiology", "password": "NewDoctorPass1"},
+        json={"specialization": "Cardiology"},
         headers=_auth(token),
     )
     assert patched.status_code == 200
     assert patched.get_json()["doctor"]["specialization"] == "Cardiology"
 
-    login = client.post(
-        "/api/auth/login",
-        json={"email": "mary@example.com", "password": "NewDoctorPass1"},
-    )
-    assert login.status_code == 200
+    otp_login(client, app, "mary@example.com")
 
     deleted = client.delete(f"/api/admin/doctors/{doctor_id}", headers=_auth(token))
     assert deleted.status_code == 200
     assert deleted.get_json()["doctor"]["is_active"] is False
 
-    blocked = client.post(
-        "/api/auth/login",
-        json={"email": "mary@example.com", "password": "NewDoctorPass1"},
-    )
-    assert blocked.status_code == 401
+    blocked = client.post("/api/auth/otp", json={"email": "mary@example.com"})
+    assert blocked.status_code == 404
 
     empty = client.patch(
         f"/api/admin/doctors/{doctor_id}",
@@ -310,53 +277,22 @@ def test_admin_patch_and_delete_doctor(app, client):
     assert empty.status_code == 422
 
 
-def test_change_password(client):
-    signup = client.post("/api/auth/signup", json=PATIENT).get_json()
-    response = client.post(
-        "/api/auth/change-password",
-        json={"current_password": "SecretPass1", "new_password": "SecretPass2"},
-        headers=_auth(signup["access_token"]),
-    )
-    assert response.status_code == 200
-    old_login = client.post(
-        "/api/auth/login",
-        json={"email": "ada@example.com", "password": "SecretPass1"},
-    )
-    assert old_login.status_code == 401
-    new_login = client.post(
-        "/api/auth/login",
-        json={"email": "ada@example.com", "password": "SecretPass2"},
-    )
-    assert new_login.status_code == 200
-    refresh = client.post(
-        "/api/auth/refresh", json={"refresh_token": signup["refresh_token"]}
-    )
-    assert refresh.status_code == 401
+def test_doctor_created_without_password_logs_in_with_otp(app, client):
+    token = _admin_token(app, client)
+    created = client.post("/api/admin/doctors", json=DOCTOR, headers=_auth(token))
+    assert created.status_code == 201
+    login = otp_login(client, app, "mary@example.com")
+    assert login["user"]["role"] == "doctor"
+    assert login["user"]["email"] == "mary@example.com"
 
 
-def test_forgot_and_reset_password(app, client):
+def test_otp_login_after_signup(app, client):
     client.post("/api/auth/signup", json=PATIENT)
-    forgot = client.post("/api/auth/forgot-password", json={"email": "ada@example.com"})
-    assert forgot.status_code == 200
-    assert "password reset code" in forgot.get_json()["message"].lower()
-
-    with app.app_context():
-        otp = app.extensions["outbox"][-1]["otp"]
-
-    reset = client.post(
-        "/api/auth/reset-password",
-        json={
-            "email": "ada@example.com",
-            "otp": otp,
-            "new_password": "ResetPass1",
-        },
-    )
-    assert reset.status_code == 200
-    login = client.post(
-        "/api/auth/login",
-        json={"email": "ada@example.com", "password": "ResetPass1"},
-    )
-    assert login.status_code == 200
+    sent = client.post("/api/auth/otp", json={"email": "ada@example.com"})
+    assert sent.status_code == 200
+    assert "login code" in sent.get_json()["message"].lower()
+    body = otp_login(client, app, "ada@example.com")
+    assert body["user"]["role"] == "patient"
 
 
 def test_validation_error_message_shows_first_field_error(client):
@@ -497,10 +433,7 @@ def test_doctor_edits_own_profile(app, client):
         db.session.flush()
         db.session.add(DoctorScheduleSettings(doctor_id=doctor.id))
         db.session.commit()
-    login = client.post(
-        "/api/auth/login",
-        json={"email": "mary@example.com", "password": "DoctorPass1"},
-    ).get_json()
+    login = otp_login(client, app, "mary@example.com")
     response = client.patch(
         "/api/auth/me",
         json={"name": "Mary S.", "phone_number": "+919123456700"},
@@ -517,11 +450,11 @@ def test_forgot_password_includes_otp_only_in_debug(app, client):
     client.post("/api/auth/signup", json=PATIENT)
 
     app.debug = False
-    hidden = client.post("/api/auth/forgot-password", json={"email": "ada@example.com"})
+    hidden = client.post("/api/auth/otp", json={"email": "ada@example.com"})
     assert "otp" not in hidden.get_json()
 
     app.debug = True
-    shown = client.post("/api/auth/forgot-password", json={"email": "ada@example.com"})
+    shown = client.post("/api/auth/otp", json={"email": "ada@example.com"})
     assert shown.status_code == 200
     assert len(shown.get_json()["otp"]) == 6
     app.debug = False

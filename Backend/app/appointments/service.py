@@ -194,7 +194,38 @@ def _next_token_seq(doctor_id: str, start_utc, *, ignore_id: str | None = None) 
     return query.count() + 1
 
 
-def book_appointment(patient_id: str, doctor_id: str, day, when) -> Appointment:
+def _raise_link_error(exc) -> None:
+    raise AppointmentError(exc.code, exc.message, exc.status, exc.details) from exc
+
+
+def resolve_patient_for_actor(
+    actor_id: str, actor_role: str, patient_id: str | None
+) -> User:
+    from app.patients.links import PatientLinkError, assert_can_act_for_patient
+
+    if actor_role == "patient":
+        target_id = patient_id or actor_id
+        try:
+            return assert_can_act_for_patient(actor_id, actor_role, target_id)
+        except PatientLinkError as exc:
+            _raise_link_error(exc)
+    if actor_role == "caregiver":
+        if not patient_id:
+            raise AppointmentError(
+                "validation_error",
+                "patient_id is required when a caregiver acts for a patient.",
+                422,
+            )
+        try:
+            return assert_can_act_for_patient(actor_id, actor_role, patient_id)
+        except PatientLinkError as exc:
+            _raise_link_error(exc)
+    raise AppointmentError("forbidden", "You cannot act on this patient's behalf.", 403)
+
+
+def book_appointment(
+    patient_id: str, doctor_id: str, day, when, *, booked_by_id: str | None = None
+) -> Appointment:
     get_active_doctor(doctor_id)
     settings = _validate_booking_date(doctor_id, day)
     try:
@@ -222,6 +253,7 @@ def book_appointment(patient_id: str, doctor_id: str, day, when) -> Appointment:
         appointment = Appointment(
             patient_id=patient_id,
             doctor_id=doctor_id,
+            booked_by_id=booked_by_id or patient_id,
             start_at=start_utc,
             end_at=end_utc,
             status="scheduled",
@@ -262,6 +294,13 @@ def get_appointment_for_actor(
         raise AppointmentError("forbidden", "You do not have access to this appointment.", 403)
     if actor_role == "doctor" and appointment.doctor_id != actor_id:
         raise AppointmentError("forbidden", "You do not have access to this appointment.", 403)
+    if actor_role == "caregiver":
+        from app.patients.links import is_active_caregiver_of
+
+        if not is_active_caregiver_of(actor_id, appointment.patient_id):
+            raise AppointmentError(
+                "forbidden", "You do not have access to this appointment.", 403
+            )
     return appointment
 
 

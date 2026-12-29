@@ -81,6 +81,8 @@ class TestingConfig(BaseConfig):
     MAIL_SUPPRESS_SEND = True
     SECRET_KEY = "test-secret-key-for-auth-module-only"
     JWT_SECRET_KEY = "test-jwt-secret-key-must-be-32-bytes"
+    JWT_ACCESS_TOKEN_EXPIRES = timedelta(minutes=15)
+    JWT_REFRESH_TOKEN_EXPIRES = timedelta(minutes=10080)
 
 
 CONFIGS = {

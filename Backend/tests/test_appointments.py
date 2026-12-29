@@ -3,10 +3,16 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
+from datetime import date
+
 from app import create_app
+from app.auth.service import create_user
 from app.extensions import db
+from app.models.patient_link import PatientLink
 from app.models.user import User
 from app.security.passwords import hash_password
+from app.security.time import utcnow
+from tests.auth_helpers import otp_login
 
 IST = ZoneInfo("Asia/Kolkata")
 
@@ -16,7 +22,6 @@ PATIENT = {
     "date_of_birth": "10/12/1998",
     "phone_number": "+919876543210",
     "email": "ada@example.com",
-    "password": "SecretPass1",
     "role": "patient",
 }
 
@@ -26,7 +31,6 @@ PATIENT2 = {
     "date_of_birth": "23/06/1912",
     "phone_number": "+919876543299",
     "email": "alan@example.com",
-    "password": "SecretPass1",
     "role": "patient",
 }
 
@@ -37,7 +41,6 @@ DOCTOR = {
     "phone_number": "+919123456789",
     "email": "mary@example.com",
     "specialization": "Neurology",
-    "password": "DoctorPass1",
 }
 
 WINDOWS = {
@@ -103,10 +106,7 @@ def _admin_token(app, client):
         )
         db.session.add(admin)
         db.session.commit()
-    return client.post(
-        "/api/auth/login",
-        json={"email": "admin@meditwin.local", "password": "AdminPass1"},
-    ).get_json()["access_token"]
+    return otp_login(client, app, "admin@meditwin.local")["access_token"]
 
 
 def _patient_token(client, payload=None):
@@ -119,10 +119,7 @@ def _create_doctor(app, client):
     admin = _admin_token(app, client)
     created = client.post("/api/admin/doctors", json=DOCTOR, headers=_auth(admin))
     doctor_id = created.get_json()["doctor"]["id"]
-    doctor_token = client.post(
-        "/api/auth/login",
-        json={"email": "mary@example.com", "password": "DoctorPass1"},
-    ).get_json()["access_token"]
+    doctor_token = otp_login(client, app, "mary@example.com")["access_token"]
     return admin, doctor_id, doctor_token
 
 
@@ -243,3 +240,121 @@ def test_patient_cannot_set_doctor_availability(app, client):
         headers=_auth(patient_token),
     )
     assert response.status_code == 403
+
+
+def _link_caregiver(app, patient_email, caregiver_email="care@example.com"):
+    with app.app_context():
+        patient = User.query.filter_by(email=patient_email).first()
+        caregiver = create_user(
+            role="caregiver",
+            name="Parent Care",
+            email=caregiver_email,
+            password="SecretPass1",
+            gender="male",
+            date_of_birth=date(1975, 1, 1),
+            phone_number="+919876543300",
+        )
+        db.session.add(
+            PatientLink(
+                manager_id=caregiver.id,
+                dependent_id=patient.id,
+                relationship="father",
+                status="active",
+                accepted_at=utcnow(),
+            )
+        )
+        db.session.commit()
+        return caregiver.id
+
+
+def test_caregiver_books_and_cancels_for_patient(app, client):
+    admin, doctor_id, doctor_token = _create_doctor(app, client)
+    client.put(
+        "/api/doctors/me/availability",
+        json=WINDOWS,
+        headers=_auth(doctor_token),
+    )
+    patient_token = _patient_token(client)
+    _link_caregiver(app, "ada@example.com")
+    caregiver_token = otp_login(client, app, "care@example.com")["access_token"]
+
+    with app.app_context():
+        patient_id = User.query.filter_by(email="ada@example.com").first().id
+
+    missing = client.post(
+        "/api/appointments",
+        json={"doctor_id": doctor_id, "date": "23/11/2026", "time": "10:00"},
+        headers=_auth(caregiver_token),
+    )
+    assert missing.status_code == 422
+
+    booked = client.post(
+        "/api/appointments",
+        json={
+            "doctor_id": doctor_id,
+            "date": "23/11/2026",
+            "time": "10:00",
+            "patient_id": patient_id,
+        },
+        headers=_auth(caregiver_token),
+    )
+    assert booked.status_code == 201, booked.get_json()
+    appointment = booked.get_json()["appointment"]
+    assert appointment["patient_id"] == patient_id
+    assert appointment["booked_by_id"] != patient_id
+    assert appointment["token"] == "TKN#001"
+
+    listed = client.get(
+        f"/api/appointments/me?patient_id={patient_id}",
+        headers=_auth(caregiver_token),
+    )
+    assert listed.status_code == 200
+    assert listed.get_json()["total"] == 1
+
+    patient_list = client.get("/api/appointments/me", headers=_auth(patient_token))
+    assert patient_list.status_code == 200
+    assert patient_list.get_json()["total"] == 1
+
+    cancelled = client.post(
+        f"/api/appointments/{appointment['id']}/cancel",
+        headers=_auth(caregiver_token),
+    )
+    assert cancelled.status_code == 200
+    assert cancelled.get_json()["appointment"]["status"] == "cancelled"
+
+
+def test_unlinked_caregiver_cannot_book(app, client):
+    admin, doctor_id, doctor_token = _create_doctor(app, client)
+    client.put(
+        "/api/doctors/me/availability",
+        json=WINDOWS,
+        headers=_auth(doctor_token),
+    )
+    patient_token = _patient_token(client)
+    _link_caregiver(app, "ada@example.com")
+    with app.app_context():
+        other = create_user(
+            role="caregiver",
+            name="Stranger",
+            email="stranger@example.com",
+            password="SecretPass1",
+            gender="female",
+            date_of_birth=date(1980, 2, 2),
+            phone_number="+919876543301",
+        )
+        other_id = other.id
+        patient_id = User.query.filter_by(email="ada@example.com").first().id
+    other_token = otp_login(client, app, "stranger@example.com")["access_token"]
+    booked = client.post(
+        "/api/appointments",
+        json={
+            "doctor_id": doctor_id,
+            "date": "23/11/2026",
+            "time": "10:00",
+            "patient_id": patient_id,
+        },
+        headers=_auth(other_token),
+    )
+    assert booked.status_code == 403
+    assert other_id
+    assert patient_token

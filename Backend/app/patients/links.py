@@ -2,9 +2,10 @@ import secrets
 from datetime import timedelta
 
 from flask import current_app
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import joinedload
 
-from app.auth.service import AuthError, create_user
+from app.auth.service import AuthError, create_user, issue_caregiver_invite
 from app.extensions import db
 from app.models.patient_link import RELATIONSHIPS, PatientLink, PatientLinkOtp
 from app.models.user import User
@@ -14,6 +15,7 @@ from app.services.email import send_patient_link_otp
 from app.utils.pagination import paginate
 
 INVALID_OTP = "Invalid or expired verification code."
+ALREADY_HAS_CAREGIVER = "This patient already has a caregiver."
 
 
 class PatientLinkError(Exception):
@@ -30,23 +32,65 @@ def _format_dob(value) -> str | None:
     return value.strftime("%d/%m/%Y")
 
 
-def _dependent_item(link: PatientLink) -> dict:
-    dependent = link.dependent
+def _validate_relationship(relationship: str) -> str:
+    value = relationship.strip().lower()
+    if value not in RELATIONSHIPS:
+        raise PatientLinkError(
+            "validation_error",
+            "Invalid relationship.",
+            422,
+            {"relationship": [f"Must be one of: {', '.join(RELATIONSHIPS)}."]},
+        )
+    return value
+
+
+def _active_patient(user_id: str) -> User:
+    user = db.session.get(User, user_id)
+    if user is None or user.role != "patient" or not user.is_active:
+        raise PatientLinkError("forbidden", "Patient account is required.", 403)
+    return user
+
+
+def _active_caregiver(user_id: str) -> User:
+    user = db.session.get(User, user_id)
+    if user is None or user.role != "caregiver" or not user.is_active:
+        raise PatientLinkError("forbidden", "Caregiver account is required.", 403)
+    return user
+
+
+def _link_summary(link: PatientLink) -> dict:
     return {
         "id": link.id,
-        "name": dependent.name,
-        "email": dependent.email,
-        "gender": dependent.gender,
-        "date_of_birth": _format_dob(dependent.date_of_birth),
-        "phone_number": dependent.phone_number,
         "relationship": link.relationship,
+        "status": link.status,
     }
 
 
-def _parent_item(link: PatientLink) -> dict:
+def _caregiver_item(link: PatientLink) -> dict:
+    caregiver = link.manager
     return {
         "id": link.id,
-        "name": link.manager.name,
+        "user_id": caregiver.id,
+        "name": caregiver.name,
+        "email": caregiver.email,
+        "gender": caregiver.gender,
+        "date_of_birth": _format_dob(caregiver.date_of_birth),
+        "phone_number": caregiver.phone_number,
+        "relationship": link.relationship,
+        "status": link.status,
+    }
+
+
+def _patient_item(link: PatientLink) -> dict:
+    patient = link.dependent
+    return {
+        "id": link.id,
+        "user_id": patient.id,
+        "name": patient.name,
+        "email": patient.email,
+        "gender": patient.gender,
+        "date_of_birth": _format_dob(patient.date_of_birth),
+        "phone_number": patient.phone_number,
         "relationship": link.relationship,
     }
 
@@ -65,26 +109,10 @@ def _patient_profile_item(patient: User, *, relationship: str | None = None) -> 
     return payload
 
 
-def _link_summary(link: PatientLink) -> dict:
-    return {
-        "id": link.id,
-        "relationship": link.relationship,
-        "status": link.status,
-    }
-
-
-def _active_patient(user_id: str) -> User:
-    user = db.session.get(User, user_id)
-    if user is None or user.role != "patient" or not user.is_active:
-        raise PatientLinkError("forbidden", "Patient account is required.", 403)
-    return user
-
-
-def _find_open_link(manager_id: str, dependent_id: str) -> PatientLink | None:
+def _open_link_for_patient(patient_id: str) -> PatientLink | None:
     return (
         PatientLink.query.filter(
-            PatientLink.manager_id == manager_id,
-            PatientLink.dependent_id == dependent_id,
+            PatientLink.dependent_id == patient_id,
             PatientLink.status.in_(("pending", "active")),
         )
         .order_by(PatientLink.created_at.desc())
@@ -92,23 +120,52 @@ def _find_open_link(manager_id: str, dependent_id: str) -> PatientLink | None:
     )
 
 
-def create_dependent(manager_id: str, payload: dict) -> dict:
-    manager = _active_patient(manager_id)
-    relationship = payload["relationship"].strip().lower()
-    if relationship not in RELATIONSHIPS:
-        raise PatientLinkError(
-            "validation_error",
-            "Invalid relationship.",
-            422,
-            {"relationship": [f"Must be one of: {', '.join(RELATIONSHIPS)}."]},
-        )
+def _assert_no_open_caregiver(patient_id: str) -> None:
+    if _open_link_for_patient(patient_id) is not None:
+        raise PatientLinkError("conflict", ALREADY_HAS_CAREGIVER, 409)
+
+
+def is_active_caregiver_of(caregiver_id: str, patient_id: str) -> bool:
+    return (
+        PatientLink.query.filter_by(
+            manager_id=caregiver_id,
+            dependent_id=patient_id,
+            status="active",
+        ).first()
+        is not None
+    )
+
+
+def assert_can_act_for_patient(actor_id: str, actor_role: str, patient_id: str) -> User:
+    patient = db.session.get(User, patient_id)
+    if patient is None or patient.role != "patient" or not patient.is_active:
+        raise PatientLinkError("not_found", "Patient not found.", 404)
+    if actor_role == "patient":
+        if actor_id != patient_id:
+            raise PatientLinkError(
+                "forbidden", "You cannot act on another patient's behalf.", 403
+            )
+        return patient
+    if actor_role == "caregiver":
+        if not is_active_caregiver_of(actor_id, patient_id):
+            raise PatientLinkError(
+                "forbidden", "You are not this patient's caregiver.", 403
+            )
+        return patient
+    raise PatientLinkError("forbidden", "You cannot act on this patient's behalf.", 403)
+
+
+def create_caregiver(patient_id: str, payload: dict) -> dict:
+    patient = _active_patient(patient_id)
+    _assert_no_open_caregiver(patient.id)
+    relationship = _validate_relationship(payload["relationship"])
 
     try:
-        dependent = create_user(
-            role="patient",
+        caregiver = create_user(
+            role="caregiver",
             name=payload["name"],
             email=payload["email"],
-            password=payload["password"],
+            password=secrets.token_urlsafe(32),
             gender=payload["gender"],
             date_of_birth=payload["date_of_birth"],
             phone_number=payload["phone_number"],
@@ -119,142 +176,129 @@ def create_dependent(manager_id: str, payload: dict) -> dict:
 
     now = utcnow()
     link = PatientLink(
-        manager_id=manager.id,
-        dependent_id=dependent.id,
+        manager_id=caregiver.id,
+        dependent_id=patient.id,
         relationship=relationship,
         status="active",
         accepted_at=now,
     )
     db.session.add(link)
-    db.session.commit()
-    return {**_dependent_item(link), "status": link.status}
+    issue_caregiver_invite(caregiver, patient.name)
+    try:
+        db.session.commit()
+    except IntegrityError as exc:
+        db.session.rollback()
+        raise PatientLinkError("conflict", ALREADY_HAS_CAREGIVER, 409) from exc
+
+    return {
+        **_caregiver_item(link),
+        "message": "Caregiver invited. They log in with email and OTP.",
+    }
 
 
-def request_dependent_link(manager_id: str, email: str, relationship: str) -> dict:
-    manager = _active_patient(manager_id)
-    relationship = relationship.strip().lower()
-    if relationship not in RELATIONSHIPS:
-        raise PatientLinkError(
-            "validation_error",
-            "Invalid relationship.",
-            422,
-            {"relationship": [f"Must be one of: {', '.join(RELATIONSHIPS)}."]},
-        )
+def request_caregiver_link(patient_id: str, email: str, relationship: str) -> dict:
+    patient = _active_patient(patient_id)
+    relationship = _validate_relationship(relationship)
+    _assert_no_open_caregiver(patient.id)
 
     normalized = email.strip().lower()
-    dependent = User.query.filter_by(email=normalized).first()
-    if dependent is None:
+    caregiver = User.query.filter_by(email=normalized).first()
+    if caregiver is None:
         raise PatientLinkError(
             "not_found",
-            "No patient account found for that email.",
+            "No caregiver account found for that email.",
             404,
         )
-    if dependent.role != "patient":
+    if caregiver.role != "caregiver":
         raise PatientLinkError(
             "validation_error",
-            "That account is not a patient.",
+            "That account is not a caregiver.",
             422,
         )
-    if not dependent.is_active:
+    if not caregiver.is_active:
         raise PatientLinkError(
             "validation_error",
-            "That patient account is inactive.",
+            "That caregiver account is inactive.",
             422,
-        )
-    if dependent.id == manager.id:
-        raise PatientLinkError(
-            "validation_error",
-            "You cannot link your own account as a dependent.",
-            422,
-        )
-
-    existing = _find_open_link(manager.id, dependent.id)
-    if existing is not None:
-        if existing.status == "active":
-            raise PatientLinkError(
-                "conflict",
-                "An active link to that patient already exists.",
-                409,
-            )
-        raise PatientLinkError(
-            "conflict",
-            "A pending link to that patient already exists.",
-            409,
         )
 
     now = utcnow()
     link = PatientLink(
-        manager_id=manager.id,
-        dependent_id=dependent.id,
+        manager_id=caregiver.id,
+        dependent_id=patient.id,
         relationship=relationship,
         status="pending",
     )
     db.session.add(link)
-    db.session.flush()
-
-    PatientLinkOtp.query.filter(
-        PatientLinkOtp.link_id == link.id,
-        PatientLinkOtp.used_at.is_(None),
-    ).update({PatientLinkOtp.used_at: now}, synchronize_session=False)
+    try:
+        db.session.flush()
+    except IntegrityError as exc:
+        db.session.rollback()
+        raise PatientLinkError("conflict", ALREADY_HAS_CAREGIVER, 409) from exc
 
     otp = f"{secrets.randbelow(1_000_000):06d}"
     minutes = int(current_app.config["PASSWORD_RESET_OTP_MINUTES"])
-    record = PatientLinkOtp(
-        link_id=link.id,
-        otp_hash=hash_password(otp),
-        expires_at=now + timedelta(minutes=minutes),
-        attempt_count=0,
+    db.session.add(
+        PatientLinkOtp(
+            link_id=link.id,
+            otp_hash=hash_password(otp),
+            expires_at=now + timedelta(minutes=minutes),
+            attempt_count=0,
+        )
     )
-    db.session.add(record)
     db.session.commit()
-    send_patient_link_otp(dependent.email, otp, manager.name)
+    send_patient_link_otp(caregiver.email, otp, patient.name)
     response = {
-        "message": "Verification code sent to the dependent's email.",
+        "message": "Verification code sent to the caregiver's email.",
         **_link_summary(link),
-        "email": dependent.email,
+        "email": caregiver.email,
     }
     if current_app.debug:
         response["otp"] = otp
     return response
 
 
-def confirm_dependent_link(
-    manager_id: str,
+def confirm_caregiver_link(
+    patient_id: str,
     *,
     otp: str,
     email: str | None = None,
     link_id: str | None = None,
 ) -> dict:
-    manager = _active_patient(manager_id)
+    patient = _active_patient(patient_id)
 
     link = None
     if link_id:
         link = PatientLink.query.filter_by(
-            id=link_id, manager_id=manager.id, status="pending"
+            id=link_id, dependent_id=patient.id, status="pending"
         ).first()
     elif email:
-        dependent = User.query.filter_by(email=email.strip().lower()).first()
-        if dependent is None:
+        caregiver = User.query.filter_by(email=email.strip().lower()).first()
+        if caregiver is None:
             raise PatientLinkError(
                 "not_found",
-                "No patient account found for that email.",
+                "No caregiver account found for that email.",
                 404,
             )
-        link = PatientLink.query.filter_by(
-            manager_id=manager.id,
-            dependent_id=dependent.id,
-            status="pending",
-        ).order_by(PatientLink.created_at.desc()).first()
+        link = (
+            PatientLink.query.filter_by(
+                manager_id=caregiver.id,
+                dependent_id=patient.id,
+                status="pending",
+            )
+            .order_by(PatientLink.created_at.desc())
+            .first()
+        )
 
     if link is None:
         raise PatientLinkError("not_found", "Pending link not found.", 404)
 
-    dependent = db.session.get(User, link.dependent_id)
+    caregiver = db.session.get(User, link.manager_id)
     if (
-        dependent is None
-        or dependent.role != "patient"
-        or not dependent.is_active
-        or not manager.is_active
+        caregiver is None
+        or caregiver.role != "caregiver"
+        or not caregiver.is_active
+        or not patient.is_active
     ):
         raise PatientLinkError(
             "validation_error",
@@ -288,16 +332,32 @@ def confirm_dependent_link(
     link.status = "active"
     link.accepted_at = now
     db.session.commit()
-    return {**_dependent_item(link), "status": link.status}
+    return {**_caregiver_item(link)}
 
 
-def list_dependents(manager_id: str, *, page: int, page_size: int) -> dict:
-    _active_patient(manager_id)
+def get_my_caregiver(patient_id: str) -> dict:
+    _active_patient(patient_id)
+    link = (
+        PatientLink.query.options(joinedload(PatientLink.manager))
+        .filter(
+            PatientLink.dependent_id == patient_id,
+            PatientLink.status.in_(("pending", "active")),
+        )
+        .order_by(PatientLink.created_at.desc())
+        .first()
+    )
+    if link is None or link.manager is None or not link.manager.is_active:
+        return {"caregiver": None}
+    return {"caregiver": _caregiver_item(link)}
+
+
+def list_patients_for_caregiver(caregiver_id: str, *, page: int, page_size: int) -> dict:
+    _active_caregiver(caregiver_id)
     query = (
         PatientLink.query.options(joinedload(PatientLink.dependent))
         .join(User, User.id == PatientLink.dependent_id)
         .filter(
-            PatientLink.manager_id == manager_id,
+            PatientLink.manager_id == caregiver_id,
             PatientLink.status == "active",
             User.is_active.is_(True),
             User.role == "patient",
@@ -305,39 +365,21 @@ def list_dependents(manager_id: str, *, page: int, page_size: int) -> dict:
         .order_by(PatientLink.accepted_at.desc(), PatientLink.created_at.desc())
     )
     result = paginate(query, page=page, page_size=page_size)
-    result["items"] = [_dependent_item(link) for link in result["items"]]
+    result["items"] = [_patient_item(link) for link in result["items"]]
     return result
 
 
-def list_parents(dependent_id: str, *, page: int, page_size: int) -> dict:
-    _active_patient(dependent_id)
-    query = (
-        PatientLink.query.options(joinedload(PatientLink.manager))
-        .join(User, User.id == PatientLink.manager_id)
-        .filter(
-            PatientLink.dependent_id == dependent_id,
-            PatientLink.status == "active",
-            User.is_active.is_(True),
-            User.role == "patient",
-        )
-        .order_by(PatientLink.accepted_at.desc(), PatientLink.created_at.desc())
-    )
-    result = paginate(query, page=page, page_size=page_size)
-    result["items"] = [_parent_item(link) for link in result["items"]]
-    return result
-
-
-def revoke_as_manager(manager_id: str, link_id: str) -> dict:
-    _active_patient(manager_id)
-    link = PatientLink.query.filter_by(id=link_id, manager_id=manager_id).first()
+def revoke_my_caregiver(patient_id: str) -> dict:
+    _active_patient(patient_id)
+    link = _open_link_for_patient(patient_id)
     if link is None:
-        raise PatientLinkError("not_found", "Link not found.", 404)
+        raise PatientLinkError("not_found", "No caregiver is linked.", 404)
     return _revoke_link(link)
 
 
-def revoke_as_dependent(dependent_id: str, link_id: str) -> dict:
-    _active_patient(dependent_id)
-    link = PatientLink.query.filter_by(id=link_id, dependent_id=dependent_id).first()
+def revoke_as_caregiver(caregiver_id: str, link_id: str) -> dict:
+    _active_caregiver(caregiver_id)
+    link = PatientLink.query.filter_by(id=link_id, manager_id=caregiver_id).first()
     if link is None:
         raise PatientLinkError("not_found", "Link not found.", 404)
     return _revoke_link(link)
@@ -382,8 +424,8 @@ def list_links_admin(*, page: int, page_size: int, status: str | None = None) ->
                 "id": row.id,
                 "relationship": row.relationship,
                 "status": row.status,
-                "manager_name": row.manager.name if row.manager else None,
-                "dependent_name": row.dependent.name if row.dependent else None,
+                "caregiver_name": row.manager.name if row.manager else None,
+                "patient_name": row.dependent.name if row.dependent else None,
             }
         )
     result["items"] = items
@@ -391,28 +433,27 @@ def list_links_admin(*, page: int, page_size: int, status: str | None = None) ->
 
 
 def assert_can_view_patient(actor_id: str, patient_id: str) -> User:
-    if actor_id == patient_id:
-        patient = db.session.get(User, patient_id)
-        if patient is None or patient.role != "patient":
-            raise PatientLinkError("not_found", "Patient not found.", 404)
-        return patient
-
-    link = PatientLink.query.filter_by(
-        manager_id=actor_id,
-        dependent_id=patient_id,
-        status="active",
-    ).first()
-    if link is None:
+    actor = db.session.get(User, actor_id)
+    if actor is None or not actor.is_active:
         raise PatientLinkError("forbidden", "You cannot view this patient profile.", 403)
 
     patient = db.session.get(User, patient_id)
-    if patient is None or patient.role != "patient" or not patient.is_active:
+    if patient is None or patient.role != "patient":
         raise PatientLinkError("not_found", "Patient not found.", 404)
-    return patient
+
+    if actor_id == patient_id:
+        return patient
+    if actor.role == "caregiver" and is_active_caregiver_of(actor_id, patient_id):
+        if not patient.is_active:
+            raise PatientLinkError("not_found", "Patient not found.", 404)
+        return patient
+    raise PatientLinkError("forbidden", "You cannot view this patient profile.", 403)
 
 
 def get_viewable_patient_profile(actor_id: str, patient_id: str) -> dict:
-    _active_patient(actor_id)
+    actor = db.session.get(User, actor_id)
+    if actor is None or actor.role not in ("patient", "caregiver") or not actor.is_active:
+        raise PatientLinkError("forbidden", "You cannot view this patient profile.", 403)
     patient = assert_can_view_patient(actor_id, patient_id)
     relationship = None
     if actor_id != patient_id:

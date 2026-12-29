@@ -41,7 +41,6 @@ class SignupSchema(Schema):
     date_of_birth = DMYDate(required=True)
     phone_number = fields.String(required=True, validate=validate_indian_phone)
     email = fields.Email(required=True, validate=Length(max=255))
-    password = fields.String(required=True, validate=NON_EMPTY_PASSWORD)
     role = fields.String(required=True, validate=OneOf(["patient"]))
 
     @validates("name")
@@ -69,9 +68,13 @@ class ProfileUpdateSchema(Schema):
             raise ValidationError("At least one field is required.")
 
 
+class LoginOtpRequestSchema(Schema):
+    email = fields.Email(required=True, validate=Length(max=255))
+
+
 class LoginSchema(Schema):
     email = fields.Email(required=True, validate=Length(max=255))
-    password = fields.String(required=True, validate=Length(min=1, max=128))
+    otp = fields.String(required=True, validate=Regexp(r"^\d{6}$"))
 
 
 class RefreshSchema(Schema):
@@ -108,7 +111,7 @@ class DoctorCreateSchema(Schema):
     phone_number = fields.String(required=True, validate=validate_indian_phone)
     email = fields.Email(required=True, validate=Length(max=255))
     specialization = fields.String(required=True, validate=Length(min=1, max=120))
-    password = fields.String(required=True, validate=NON_EMPTY_PASSWORD)
+    password = fields.String(required=False, validate=NON_EMPTY_PASSWORD)
 
     @validates("name")
     def name_not_blank(self, value, **_kwargs):

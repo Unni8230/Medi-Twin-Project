@@ -44,6 +44,7 @@ def _handle(action):
 def list_doctors():
     """
     Search active doctors
+    Public. Patients and caregivers use this when booking.
     ---
     tags:
       - Doctors

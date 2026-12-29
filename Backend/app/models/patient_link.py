@@ -23,6 +23,13 @@ class PatientLink(db.Model):
     __table_args__ = (
         db.Index("ix_patient_links_manager", "manager_id"),
         db.Index("ix_patient_links_dependent", "dependent_id"),
+        db.Index(
+            "uq_patient_one_open_caregiver",
+            "dependent_id",
+            unique=True,
+            sqlite_where=db.text("status IN ('pending', 'active')"),
+            postgresql_where=db.text("status IN ('pending', 'active')"),
+        ),
     )
 
     id = db.Column(db.String(36), primary_key=True, default=_uuid)
