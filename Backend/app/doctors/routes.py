@@ -11,6 +11,7 @@ from app.appointments.schemas import (
     SlotsQuerySchema,
 )
 from app.appointments.service import (
+    availability_dates_for_doctor,
     cancel_appointment,
     doctor_card,
     get_active_doctor,
@@ -285,6 +286,7 @@ def my_patients():
 def get_doctor_slots(doctor_id):
     """
     Free IST slots for a doctor on a date
+    Also returns that doctor's public details in a separate `doctor` array.
     ---
     tags:
       - Doctors
@@ -299,9 +301,24 @@ def get_doctor_slots(doctor_id):
         required: true
     responses:
       200:
-        description: Free slots with capacity
+        description: Separate `doctor` array (one item) plus `slots` array
         schema:
           $ref: '#/definitions/SlotListResponse'
+        examples:
+          application/json:
+            doctor:
+              - id: "6f1b4d2e-8c3a-4e91-9b2d-1a2b3c4d5e6f"
+                name: "Dr Mary"
+                email: "mary@example.com"
+                phone_number: "+919000000401"
+                specialization: "Neurology"
+                is_active: true
+            slots:
+              - date: "29/12/2026"
+                time: "10:00"
+                capacity: 30
+                booked_count: 0
+                remaining: 30
     """
     return _handle(lambda: _get_slots(doctor_id))
 
@@ -310,6 +327,8 @@ def get_doctor_slots(doctor_id):
 def get_doctor_public(doctor_id):
     """
     Doctor public profile
+    Includes bookable IST dates from today through the doctor's booking horizon
+    (default 14 days) where at least one free slot remains.
     ---
     tags:
       - Doctors
@@ -320,7 +339,7 @@ def get_doctor_public(doctor_id):
         required: true
     responses:
       200:
-        description: Doctor card
+        description: Doctor card plus booking_horizon_days and availability_dates
         schema:
           $ref: '#/definitions/DoctorPublicResponse'
     """
@@ -354,13 +373,19 @@ def _list_doctors():
 
 def _get_doctor(doctor_id):
     doctor = get_active_doctor(doctor_id)
-    return {"doctor": doctor_card(doctor)}, 200
+    return {
+        "doctor": doctor_card(doctor),
+        **availability_dates_for_doctor(doctor_id),
+    }, 200
 
 
 def _get_slots(doctor_id):
-    get_active_doctor(doctor_id)
+    doctor = get_active_doctor(doctor_id)
     payload = SlotsQuerySchema().load({"date": request.args.get("date")})
-    return {"slots": free_slots(doctor_id, payload["date"])}, 200
+    return {
+        "doctor": [doctor_card(doctor)],
+        "slots": free_slots(doctor_id, payload["date"]),
+    }, 200
 
 
 def _put_my_availability():

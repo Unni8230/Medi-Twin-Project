@@ -141,3 +141,26 @@ def _register_cli(app):
             click.echo("Linked caregiver A to patient A.")
         else:
             click.echo("Caregiver A already linked to patient A.")
+
+    @app.cli.command("seed-demo-doctor")
+    def seed_demo_doctor():
+        """Create a demo doctor (idempotent)."""
+        from datetime import date
+
+        from app.auth.service import create_user
+
+        email = "doctor.a@example.com"
+        doctor = User.query.filter_by(email=email).first()
+        if doctor is not None:
+            click.echo(f"Doctor already exists: {email}")
+            return
+        create_user(
+            role="doctor",
+            name="Demo Doctor A",
+            email=email,
+            gender="female",
+            date_of_birth=date(1985, 3, 14),
+            phone_number="+919000000401",
+            specialization="Neurology",
+        )
+        click.echo(f"Created doctor A: {email}")

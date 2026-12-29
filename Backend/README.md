@@ -12,6 +12,7 @@ pip install -r requirements.txt
 copy .env.example .env
 flask --app wsgi db upgrade
 flask --app wsgi seed-admin
+flask --app wsgi seed-demo-doctor
 flask --app wsgi run
 ```
 
@@ -25,7 +26,7 @@ Set `ADMIN_NAME`, `ADMIN_EMAIL`, and `ADMIN_PASSWORD` in `.env` before seeding. 
 
 Every role (patient, caregiver, doctor, admin) signs in the same way. Signup does not take a password.
 
-- `POST /api/auth/signup` — patient register; emails a verification OTP (no tokens)
+- `POST /api/auth/signup` — patient register; emails OTP; user is created only after login OTP
 - `POST /api/auth/otp` — email only; sends a 6-digit login code
 - `POST /api/auth/login` — `{email, otp}` (also verifies signup)
 

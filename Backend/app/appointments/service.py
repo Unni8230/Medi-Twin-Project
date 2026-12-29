@@ -13,11 +13,13 @@ from app.models.token import RefreshToken
 from app.models.user import User
 from app.security.ist import (
     combine_ist,
+    format_ist_date,
     ist_to_utc_naive,
     max_bookable_date,
     minutes_between,
     now_ist,
     now_utc_naive,
+    weekday_monday0,
 )
 from app.security.time import utcnow
 from app.utils.pagination import paginate
@@ -47,6 +49,23 @@ def doctor_card(doctor: User) -> dict:
         "phone_number": doctor.phone_number,
         "specialization": doctor.specialization,
         "is_active": doctor.is_active,
+    }
+
+
+def availability_dates_for_doctor(doctor_id: str) -> dict:
+    settings = get_or_create_settings(doctor_id)
+    today = now_ist().date()
+    last = max_bookable_date(settings.booking_horizon_days, today)
+    open_weekdays = {row.day_of_week for row in list_availability(doctor_id)}
+    dates = []
+    day = today
+    while day <= last:
+        if weekday_monday0(day) in open_weekdays and free_slots(doctor_id, day):
+            dates.append(format_ist_date(day))
+        day += timedelta(days=1)
+    return {
+        "booking_horizon_days": settings.booking_horizon_days,
+        "availability_dates": dates,
     }
 
 

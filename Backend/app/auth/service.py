@@ -8,6 +8,7 @@ from jwt.exceptions import PyJWTError
 
 from app.extensions import db
 from app.models.password_reset import PasswordResetOtp
+from app.models.pending_signup import PendingSignup
 from app.models.token import AccessTokenBlocklist, RefreshToken
 from app.models.user import User
 from app.security.passwords import dummy_verify, hash_password, verify_password
@@ -18,7 +19,7 @@ from app.services.email import send_caregiver_added, send_login_otp
 INVALID_LOGIN = "Invalid or expired verification code."
 INVALID_REFRESH = "Refresh token is invalid."
 LOGIN_OTP_MESSAGE = "A login code has been sent to your email."
-SIGNUP_OTP_MESSAGE = "Account created. A verification code has been sent to your email."
+SIGNUP_OTP_MESSAGE = "A verification code has been sent to your email."
 NO_ACCOUNT_FOR_EMAIL = "No account found with that email."
 INVALID_OTP = "Invalid or expired verification code."
 
@@ -133,35 +134,91 @@ def deactivate_doctor(doctor_id: str) -> User:
 def request_login_otp(email: str) -> dict:
     normalized = email.strip().lower()
     user = User.query.filter_by(email=normalized).first()
-    if user is None or not user.is_active:
-        raise AuthError("not_found", NO_ACCOUNT_FOR_EMAIL, 404)
+    if user is not None and user.is_active:
+        otp = create_password_reset_otp(user)
+        db.session.commit()
+        send_login_otp(user.email, otp)
+        return _otp_payload(LOGIN_OTP_MESSAGE, user.email, otp)
 
-    otp = create_password_reset_otp(user)
+    pending = PendingSignup.query.filter_by(email=normalized).first()
+    if pending is not None:
+        otp = _set_pending_otp(pending)
+        db.session.commit()
+        send_login_otp(pending.email, otp)
+        return _otp_payload(LOGIN_OTP_MESSAGE, pending.email, otp)
+
+    raise AuthError("not_found", NO_ACCOUNT_FOR_EMAIL, 404)
+
+
+def start_patient_signup(payload: dict) -> dict:
+    email = payload["email"].strip().lower()
+    phone_number = payload["phone_number"]
+    if User.query.filter_by(email=email).first() is not None:
+        raise AuthError("conflict", "An account with this email already exists.", 409)
+    if User.query.filter_by(phone_number=phone_number).first() is not None:
+        raise AuthError(
+            "conflict", "An account with this phone number already exists.", 409
+        )
+
+    other_phone = PendingSignup.query.filter(
+        PendingSignup.phone_number == phone_number,
+        PendingSignup.email != email,
+    ).first()
+    if other_phone is not None:
+        raise AuthError(
+            "conflict", "An account with this phone number already exists.", 409
+        )
+
+    pending = PendingSignup.query.filter_by(email=email).first()
+    if pending is None:
+        pending = PendingSignup(email=email, phone_number=phone_number)
+        db.session.add(pending)
+    pending.name = payload["name"].strip()
+    pending.gender = payload["gender"]
+    pending.date_of_birth = payload["date_of_birth"]
+    pending.phone_number = phone_number
+    pending.role = payload["role"]
+    otp = _set_pending_otp(pending)
     db.session.commit()
-    send_login_otp(user.email, otp)
-    response = {"message": LOGIN_OTP_MESSAGE, "email": user.email}
-    if current_app.debug:
-        response["otp"] = otp
-    return response
-
-
-def send_signup_otp(user: User) -> dict:
-    otp = create_password_reset_otp(user)
-    db.session.commit()
-    send_login_otp(user.email, otp)
-    response = {"message": SIGNUP_OTP_MESSAGE, "email": user.email}
-    if current_app.debug:
-        response["otp"] = otp
-    return response
+    send_login_otp(pending.email, otp)
+    return _otp_payload(SIGNUP_OTP_MESSAGE, pending.email, otp)
 
 
 def login_with_otp(email: str, otp: str) -> dict:
     normalized = email.strip().lower()
     user = User.query.filter_by(email=normalized).first()
-    if user is None or not user.is_active:
+    if user is not None:
+        if not user.is_active:
+            dummy_verify(otp)
+            raise AuthError("unauthorized", INVALID_LOGIN, 401)
+        return _login_existing_user(user, otp)
+
+    pending = PendingSignup.query.filter_by(email=normalized).first()
+    if pending is None:
         dummy_verify(otp)
         raise AuthError("unauthorized", INVALID_LOGIN, 401)
+    return _complete_pending_signup(pending, otp)
 
+
+def _otp_payload(message: str, email: str, otp: str) -> dict:
+    response = {"message": message, "email": email}
+    if current_app.debug:
+        response["otp"] = otp
+    return response
+
+
+def _set_pending_otp(pending: PendingSignup) -> str:
+    now = utcnow()
+    otp = f"{secrets.randbelow(1_000_000):06d}"
+    minutes = int(current_app.config["PASSWORD_RESET_OTP_MINUTES"])
+    pending.otp_hash = hash_password(otp)
+    pending.expires_at = now + timedelta(minutes=minutes)
+    pending.attempt_count = 0
+    pending.updated_at = now
+    return otp
+
+
+def _login_existing_user(user: User, otp: str) -> dict:
     record = (
         PasswordResetOtp.query.filter_by(user_id=user.id, used_at=None)
         .order_by(PasswordResetOtp.created_at.desc())
@@ -182,6 +239,33 @@ def login_with_otp(email: str, otp: str) -> dict:
         raise AuthError("unauthorized", INVALID_LOGIN, 401)
 
     record.used_at = utcnow()
+    db.session.flush()
+    return issue_token_pair(user)
+
+
+def _complete_pending_signup(pending: PendingSignup, otp: str) -> dict:
+    if pending.expires_at <= utcnow():
+        raise AuthError("unauthorized", INVALID_LOGIN, 401)
+
+    max_attempts = int(current_app.config["PASSWORD_RESET_OTP_MAX_ATTEMPTS"])
+    if pending.attempt_count >= max_attempts:
+        raise AuthError("unauthorized", INVALID_LOGIN, 401)
+
+    if not verify_password(pending.otp_hash, otp):
+        pending.attempt_count += 1
+        db.session.commit()
+        raise AuthError("unauthorized", INVALID_LOGIN, 401)
+
+    user = create_user(
+        role=pending.role,
+        name=pending.name,
+        email=pending.email,
+        gender=pending.gender,
+        date_of_birth=pending.date_of_birth,
+        phone_number=pending.phone_number,
+        commit=False,
+    )
+    db.session.delete(pending)
     db.session.flush()
     return issue_token_pair(user)
 

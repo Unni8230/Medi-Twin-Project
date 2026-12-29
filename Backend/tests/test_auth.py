@@ -66,6 +66,8 @@ def test_patient_signup(app, client):
     assert "access_token" not in body
     assert body["email"] == "ada@example.com"
     assert "verification code" in body["message"].lower()
+    with app.app_context():
+        assert User.query.filter_by(email="ada@example.com").first() is None
     login = otp_login(client, app, "ada@example.com")
     assert login["user"]["role"] == "patient"
     assert login["user"]["date_of_birth"] == "10/12/1998"
@@ -73,6 +75,8 @@ def test_patient_signup(app, client):
     assert "id" not in login["user"]
     assert "password" not in login["user"]
     assert "password_hash" not in login["user"]
+    with app.app_context():
+        assert User.query.filter_by(email="ada@example.com").first() is not None
 
 
 def test_caregiver_signup_rejected(client):
@@ -187,7 +191,7 @@ def test_logout_revokes_access_and_refresh(client):
 
 
 def test_duplicate_email_conflict(client):
-    client.post("/api/auth/signup", json=PATIENT)
+    signup_and_login(client, PATIENT)
     duplicate = {
         **PATIENT,
         "email": "ada@example.com",
@@ -373,7 +377,7 @@ def test_profile_edit_rejects_empty_body(client):
 
 
 def test_profile_edit_rejects_duplicate_phone(client):
-    client.post("/api/auth/signup", json=PATIENT)
+    signup_and_login(client, PATIENT)
     other = signup_and_login(
         client,
         {**PATIENT, "email": "bob@example.com", "phone_number": "+919876543299"},

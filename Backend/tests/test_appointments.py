@@ -142,9 +142,23 @@ def test_settings_availability_and_tokens(app, client):
     )
     assert avail.status_code == 200
 
+    profile = client.get(f"/api/doctors/{doctor_id}")
+    assert profile.status_code == 200
+    card = profile.get_json()
+    assert card["doctor"]["id"] == doctor_id
+    assert card["booking_horizon_days"] == 14
+    dates = card["availability_dates"]
+    assert dates[0] == "23/11/2026"
+    assert dates[-1] == "07/12/2026"
+    assert len(dates) == 15
+
     slots = client.get(f"/api/doctors/{doctor_id}/slots?date=23/11/2026")
     assert slots.status_code == 200
-    body = slots.get_json()["slots"]
+    payload = slots.get_json()
+    assert len(payload["doctor"]) == 1
+    assert payload["doctor"][0]["id"] == doctor_id
+    assert payload["doctor"][0]["email"] == "mary@example.com"
+    body = payload["slots"]
     assert [s["time"] for s in body] == ["10:00", "11:00"]
     assert body[0]["capacity"] == 2
     assert body[0]["remaining"] == 2

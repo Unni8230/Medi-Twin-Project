@@ -15,11 +15,10 @@ from app.auth.schemas import (
 from app.auth.service import (
     AuthError,
     change_password,
-    create_user,
     login_with_otp,
     logout,
     request_login_otp,
-    send_signup_otp,
+    start_patient_signup,
     reset_password_with_otp,
     rotate_refresh_token,
     update_profile,
@@ -52,9 +51,8 @@ def _validation_details(exc: AuthError) -> dict:
 def signup():
     """
     Register a patient
-    Creates the account and emails a 6-digit verification code. No tokens yet.
-    Verify with POST /api/auth/login using email + OTP. Resend with POST /api/auth/otp.
-    Caregivers are created by a patient via POST /api/patients/me/caregiver.
+    Stores a pending signup and emails a 6-digit verification code. No user is created yet.
+    Complete with POST /api/auth/login using email + OTP. Resend with POST /api/auth/otp.
     ---
     tags:
       - Auth
@@ -68,7 +66,7 @@ def signup():
           $ref: '#/definitions/SignupRequest'
     responses:
       201:
-        description: Account created and verification OTP sent
+        description: Verification OTP sent; account is created only after login OTP succeeds
         schema:
           $ref: '#/definitions/LoginOtpResponse'
       409:
@@ -402,15 +400,7 @@ def _signup():
         payload = SignupSchema().load(data)
     except ValidationError as exc:
         raise AuthError("validation_error", "Request validation failed.", 422) from exc
-    user = create_user(
-        role=payload["role"],
-        name=payload["name"],
-        email=payload["email"],
-        gender=payload["gender"],
-        date_of_birth=payload["date_of_birth"],
-        phone_number=payload["phone_number"],
-    )
-    return send_signup_otp(user), 201
+    return start_patient_signup(payload), 201
 
 
 def _request_otp():

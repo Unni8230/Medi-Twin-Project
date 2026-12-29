@@ -1,5 +1,7 @@
 import logging
 import smtplib
+import ssl
+import threading
 from email.message import EmailMessage
 
 from flask import current_app
@@ -15,39 +17,67 @@ def _deliver_email(to_email: str, subject: str, body: str, *, otp: str | None = 
             print(f"\n{'=' * 40}\nOTP for {to_email}: {otp}\n{'=' * 40}\n", flush=True)
             logger.info("OTP for %s: %s", to_email, otp)
 
+    mailbox = current_app.extensions.setdefault("outbox", [])
+    mailbox.append(payload)
+
     if current_app.config.get("TESTING") or current_app.config.get("MAIL_SUPPRESS_SEND"):
-        mailbox = current_app.extensions.setdefault("outbox", [])
-        mailbox.append(payload)
         logger.info("Email for %s captured in outbox (%s)", to_email, subject)
         return
 
     host = current_app.config.get("MAIL_SERVER")
     if not host:
-        mailbox = current_app.extensions.setdefault("outbox", [])
-        mailbox.append(payload)
         logger.warning(
             "MAIL_SERVER is not configured. Email for %s was logged to outbox only.",
             to_email,
         )
         return
 
+    # SMTP (Gmail STARTTLS) can take several seconds and fail. Never block the API.
+    kwargs = {
+        "to_email": to_email,
+        "subject": subject,
+        "body": body,
+        "host": host,
+        "port": int(current_app.config.get("MAIL_PORT", 587)),
+        "use_tls": bool(current_app.config.get("MAIL_USE_TLS", True)),
+        "username": current_app.config.get("MAIL_USERNAME") or None,
+        "password": current_app.config.get("MAIL_PASSWORD") or None,
+        "sender": current_app.config["MAIL_DEFAULT_SENDER"],
+    }
+    threading.Thread(target=_send_smtp, kwargs=kwargs, daemon=True).start()
+
+
+def _send_smtp(
+    *,
+    to_email: str,
+    subject: str,
+    body: str,
+    host: str,
+    port: int,
+    use_tls: bool,
+    username: str | None,
+    password: str | None,
+    sender: str,
+) -> None:
     message = EmailMessage()
     message["Subject"] = subject
-    message["From"] = current_app.config["MAIL_DEFAULT_SENDER"]
+    message["From"] = sender
     message["To"] = to_email
     message.set_content(body)
-
-    port = int(current_app.config.get("MAIL_PORT", 587))
-    use_tls = bool(current_app.config.get("MAIL_USE_TLS", True))
-    username = current_app.config.get("MAIL_USERNAME") or None
-    password = current_app.config.get("MAIL_PASSWORD") or None
-
-    with smtplib.SMTP(host, port, timeout=20) as smtp:
-        if use_tls:
-            smtp.starttls()
-        if username and password:
-            smtp.login(username, password)
-        smtp.send_message(message)
+    try:
+        context = ssl.create_default_context()
+        with smtplib.SMTP(host, port, timeout=8) as smtp:
+            if use_tls:
+                smtp.starttls(context=context)
+            if username and password:
+                smtp.login(username, password)
+            smtp.send_message(message)
+    except (OSError, ssl.SSLError, smtplib.SMTPException):
+        logger.exception(
+            "Failed to email %s (%s). Use the console/debug OTP.",
+            to_email,
+            subject,
+        )
 
 
 def send_password_reset_otp(to_email: str, otp: str) -> None:

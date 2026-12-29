@@ -27,7 +27,7 @@ SWAGGER_TEMPLATE = {
         {
             "name": "Auth",
             "description": (
-                "Patient signup emails a verification OTP; complete with POST /login. "
+                "Patient signup emails a verification OTP; the user is created only after POST /login. "
                 "Later logins: POST /otp then POST /login. Also refresh, logout, me, and profile."
             ),
         },
@@ -38,7 +38,13 @@ SWAGGER_TEMPLATE = {
                 "Creating a doctor does not set a password; the doctor logs in with email + OTP."
             ),
         },
-        {"name": "Doctors", "description": "Doctor search, slots, availability, and doctor views"},
+        {
+            "name": "Doctors",
+            "description": (
+                "Doctor search, availability, and slots. "
+                "GET /api/doctors/{id}/slots returns a `doctor` array (that doctor) plus a `slots` array."
+            ),
+        },
         {
             "name": "Appointments",
             "description": "Patient booking plus caregiver booking on behalf of a linked patient",
@@ -84,8 +90,8 @@ SWAGGER_TEMPLATE = {
         "SignupRequest": {
             "type": "object",
             "description": (
-                "No password. Creates the patient and emails a verification OTP. "
-                "Complete signup with POST /api/auth/login {email, otp}."
+                "No password. Does not create the patient yet. Emails a verification OTP. "
+                "The account is created only when POST /api/auth/login succeeds with that OTP."
             ),
             "required": [
                 "name",
@@ -330,7 +336,22 @@ SWAGGER_TEMPLATE = {
         },
         "DoctorPublicResponse": {
             "type": "object",
-            "properties": {"doctor": {"$ref": "#/definitions/DoctorPublic"}},
+            "properties": {
+                "doctor": {"$ref": "#/definitions/DoctorPublic"},
+                "booking_horizon_days": {
+                    "type": "integer",
+                    "example": 14,
+                    "description": "How many days ahead this doctor can be booked, including today.",
+                },
+                "availability_dates": {
+                    "type": "array",
+                    "items": {"type": "string", "example": "29/12/2026"},
+                    "description": (
+                        "IST dates from today through the booking horizon that still have "
+                        "at least one free slot."
+                    ),
+                },
+            },
         },
         "DoctorListPublicResponse": {
             "type": "object",
@@ -411,8 +432,36 @@ SWAGGER_TEMPLATE = {
         },
         "SlotListResponse": {
             "type": "object",
+            "required": ["doctor", "slots"],
             "properties": {
-                "slots": {"type": "array", "items": {"$ref": "#/definitions/Slot"}}
+                "doctor": {
+                    "type": "array",
+                    "description": "This doctor's public details as a separate array (one item).",
+                    "items": {"$ref": "#/definitions/DoctorPublic"},
+                    "example": [
+                        {
+                            "id": "6f1b4d2e-8c3a-4e91-9b2d-1a2b3c4d5e6f",
+                            "name": "Dr Mary",
+                            "email": "mary@example.com",
+                            "phone_number": "+919000000401",
+                            "specialization": "Neurology",
+                            "is_active": True,
+                        }
+                    ],
+                },
+                "slots": {
+                    "type": "array",
+                    "items": {"$ref": "#/definitions/Slot"},
+                    "example": [
+                        {
+                            "date": "29/12/2026",
+                            "time": "10:00",
+                            "capacity": 30,
+                            "booked_count": 0,
+                            "remaining": 30,
+                        }
+                    ],
+                },
             },
         },
         "BookAppointmentRequest": {
